@@ -186,23 +186,38 @@ RSpec.describe ReasonMeThis::CLI do
       expect(out.string).to eq("✓ Published total v4\n")
     end
 
-    it 'exits 2 when publishing would break a definition that imports it, with the cases that would fail' do
+    it 'says what is wrong with each definition that imports it and does not pass with the new version' do
+      failure = {'name' => 'two at 3', 'passed' => false, 'differences' => [{'output' => 'total', 'expected' => '6', 'actual' => '10'}]}
+      answers[[:post, '/definitions/rates/publish']] = [201, {'version' => 2, 'effective_from' => '2026-12-28', 'live_version' => 2, 'dependents' => [
+        {'name' => 'cards', 'version' => 3, 'problems' => [], 'passed' => 1, 'failed' => 0, 'failures' => []},
+        {'name' => 'invoice', 'version' => 2, 'problems' => ['step priced runs rate, which is not a calculation'], 'passed' => 0, 'failed' => 0,
+         'failures' => []},
+        {'name' => 'quote', 'version' => 1, 'problems' => [], 'passed' => 0, 'failed' => 1, 'failures' => [failure]}
+      ]}]
+
+      expect(rmt('publish', 'rates', '--text')).to eq(0)
+      expect(out.string).to eq(<<~TEXT)
+        ✓ Published rates v2
+
+        invoice v2 does not pass with the new version
+          • step priced runs rate, which is not a calculation
+
+        quote v1 does not pass with the new version
+          ✗ two at 3
+              total: expected 6, got 10
+      TEXT
+    end
+
+    it 'exits 2 when told to refuse and publishing would break a definition that imports it, with the cases that would fail' do
       failure = {'name' => 'two at 3', 'passed' => false, 'differences' => [{'output' => 'total', 'expected' => '6', 'actual' => '10'}]}
       answers[[:post, '/definitions/rates/publish']] = [422, {
         'problems' => ['this would break quote version 1, which imports rates: 1 of its 1 cases would fail'], 'refused' => 'dependents',
         'dependents' => [{'name' => 'quote', 'version' => 1, 'problems' => [], 'passed' => 0, 'failed' => 1, 'failures' => [failure]}]
       }]
 
-      expect(rmt('publish', 'rates', '--text')).to eq(2)
-      expect(out.string).to include('this would break quote version 1', "\nquote v1\n  ✗ two at 3\n      total: expected 6, got 10")
-    end
-
-    it 'publishes all the same when told to' do
-      answers[[:post, '/definitions/rates/publish']] = [201, {'version' => 2, 'effective_from' => '2026-12-28', 'live_version' => 2, 'dependents' => []}]
-
-      expect(rmt('publish', 'rates', '--break-dependents', '--text')).to eq(0)
-      expect(connection.requests.last.last).to eq(break_dependents: true)
-      expect(out.string).to eq("✓ Published rates v2\n")
+      expect(rmt('publish', 'rates', '--no-break-dependents', '--text')).to eq(2)
+      expect(connection.requests.last.last).to eq(break_dependents: false)
+      expect(out.string).to include('this would break quote version 1', "\nquote v1 does not pass with the new version\n  ✗ two at 3\n")
     end
 
     it 'exits 2 when the day to publish from is not a date' do

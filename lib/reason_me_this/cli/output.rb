@@ -70,12 +70,13 @@ module ReasonMeThis
           dim(" (#{where.join(' of ')})") if where.any?
         end
 
-        # The failing cases of each definition a new version breaks.
+        # What is wrong with each definition that does not pass with a new version of one it imports.
         def broken(answer)
           Array(answer[:dependents]).flat_map do |dependent|
-            next [] if dependent[:failures].empty?
+            wrong = [*dependent[:problems].map { |problem| "  • #{problem}" }, *dependent[:failures].flat_map { |result| failed_case(result).drop(1) }]
+            next [] if wrong.empty?
 
-            ['', bold("#{dependent[:name]} v#{dependent[:version]}"), *dependent[:failures].flat_map { |result| failed_case(result).drop(1) }]
+            ['', bold("#{dependent[:name]} v#{dependent[:version]} does not pass with the new version"), *wrong]
           end
         end
 
