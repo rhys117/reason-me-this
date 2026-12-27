@@ -39,7 +39,8 @@ rmt test bill.rb                             # with the examples it gives as its
 not be reached, 77 the key was refused. `rmt help` lists every command. `RMT_API_URL` points it at another
 service. `rmt run` and `rmt schema` take the live version, `--version N` or `draft`, or `--on YYYY-MM-DD` for
 the version in effect that day. `rmt publish` takes `--effective-from YYYY-MM-DD` (today by default) and
-`--no-live`, which keeps the live version live so the new one waits. `rmt schema` prints JSON even at a
+`--no-live`, which keeps the live version live so the new one waits, and `--break-dependents`, which publishes even though
+a definition that imports it would stop passing. `rmt schema` prints JSON even at a
 terminal.
 
 ## Configure
@@ -124,6 +125,8 @@ ReasonMeThis.definition("bill")     # => {name: "bill", yaml: "...", cases: "...
 
 `publish` takes `effective_from:`, the day the new version takes effect (today by default), and `live: false`
 to leave the version that is live now live, so the new one waits until it is made live on the service.
+The service tests every definition that imports this one with the draft in place, and refuses with `Rejected` when one
+would stop passing; `#report` lists them under `dependents`, and `break_dependents: true` publishes all the same.
 It answers what the service does: the new version, the day it takes effect and the live version. It used
 to answer the version number alone; read that as `publish("bill")[:version]`.
 
