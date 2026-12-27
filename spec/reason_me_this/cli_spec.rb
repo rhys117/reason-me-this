@@ -37,6 +37,16 @@ RSpec.describe ReasonMeThis::CLI do
       expect(rmt('check', 'total.yml')).to eq(2)
       expect(json['problems']).to eq(['total: step total uses y'])
     end
+
+    it 'says in text which line each problem and likely mistake is on, and in which import' do
+      details = [{'problem' => 'total: step total uses y', 'code' => 'unknown_name', 'line' => 4}]
+      warnings = [{'problem' => 'table fees is never used', 'code' => 'unused', 'line' => 9, 'source' => 'rates@3'}]
+      answers[[:post, '/check']] = [200, {'problems' => ['total: step total uses y'], 'details' => details, 'warnings' => warnings}]
+
+      rmt('check', 'total.yml', '--text')
+
+      expect(out.string).to eq("✗ 1 problem\n  • total: step total uses y (line 4)\n  ! table fees is never used (line 9 of rates@3)\n")
+    end
   end
 
   describe 'test' do
@@ -174,6 +184,25 @@ RSpec.describe ReasonMeThis::CLI do
 
       expect(connection.requests.last.last).to be_nil
       expect(out.string).to eq("✓ Published total v4\n")
+    end
+
+    it 'exits 2 when publishing would break a definition that imports it, with the cases that would fail' do
+      failure = {'name' => 'two at 3', 'passed' => false, 'differences' => [{'output' => 'total', 'expected' => '6', 'actual' => '10'}]}
+      answers[[:post, '/definitions/rates/publish']] = [422, {
+        'problems' => ['this would break quote version 1, which imports rates: 1 of its 1 cases would fail'], 'refused' => 'dependents',
+        'dependents' => [{'name' => 'quote', 'version' => 1, 'problems' => [], 'passed' => 0, 'failed' => 1, 'failures' => [failure]}]
+      }]
+
+      expect(rmt('publish', 'rates', '--text')).to eq(2)
+      expect(out.string).to include('this would break quote version 1', "\nquote v1\n  ✗ two at 3\n      total: expected 6, got 10")
+    end
+
+    it 'publishes all the same when told to' do
+      answers[[:post, '/definitions/rates/publish']] = [201, {'version' => 2, 'effective_from' => '2026-12-28', 'live_version' => 2, 'dependents' => []}]
+
+      expect(rmt('publish', 'rates', '--break-dependents', '--text')).to eq(0)
+      expect(connection.requests.last.last).to eq(break_dependents: true)
+      expect(out.string).to eq("✓ Published rates v2\n")
     end
 
     it 'exits 2 when the day to publish from is not a date' do
