@@ -49,6 +49,38 @@ RSpec.describe ReasonMeThis::CLI do
     end
   end
 
+  describe 'fmt' do
+    def written = "calculations:\n  total:\n    steps: []\n"
+
+    it 'writes each file as the service lays it out, and names those it changed' do
+      answers[[:post, '/format']] = [200, {'problems' => [], 'yaml' => written}]
+
+      expect(rmt('fmt', 'total.yml')).to eq(0)
+      expect(connection.requests).to eq([[:post, '/format', {yaml: blueprint}]])
+      expect([json, File.read('total.yml')]).to eq([{'laid_out' => ['total.yml']}, written])
+    end
+
+    it 'only says which are not laid out with --check, and exits 2' do
+      answers[[:post, '/format']] = [200, {'problems' => [], 'yaml' => written}]
+
+      expect(rmt('fmt', 'total.yml', '--check', '--text')).to eq(2)
+      expect([out.string, File.read('total.yml')]).to eq(["✗ Not laid out: total.yml\n", blueprint])
+    end
+
+    it 'changes nothing when the service cannot read one, and names the file' do
+      problem = 'The blueprint is not valid YAML on line 2'
+      answers[[:post, '/format']] = [200, {'problems' => [problem], 'details' => [{'problem' => problem, 'line' => 2}]}]
+
+      expect(rmt('fmt', 'total.yml')).to eq(2)
+      expect([json['details'], File.read('total.yml')]).to eq([[{'problem' => problem, 'line' => 2, 'source' => 'total.yml'}], blueprint])
+    end
+
+    it 'says that a Ruby file is not one it lays out' do
+      expect(rmt('fmt', 'total.rb')).to eq(2)
+      expect(json).to eq('problems' => ['total.rb is Ruby; fmt lays out YAML'])
+    end
+  end
+
   describe 'test' do
     it 'sends the blueprint and its cases and exits 3 when a case fails' do
       answers[[:post, '/check']] = [200, {'problems' => [], 'passed' => 0, 'failed' => 1,

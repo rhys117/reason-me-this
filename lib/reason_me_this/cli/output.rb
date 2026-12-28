@@ -123,6 +123,12 @@ module ReasonMeThis
 
         def created(answer) = answer[:created].map { |path| "Wrote #{path}" }.join("\n")
 
+        def laid_out(answer)
+          return fail("Not laid out: #{answer[:not_laid_out].join(', ')}") if answer[:not_laid_out]&.any?
+
+          answer.fetch(:laid_out, []).any? ? answer[:laid_out].map { |path| "Laid out #{path}" }.join("\n") : pass('Nothing to change')
+        end
+
         def describe(answer)
           types = answer[:steps].map { |name, type| "  #{name.to_s.ljust(10)} #{type[:purpose]}" }
           functions = answer[:formulas][:usage].map { |_name, usage| "  #{usage}" }
