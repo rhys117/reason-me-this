@@ -6,7 +6,10 @@ module ReasonMeThis
     class Calculation
       #: -> void
       def initialize
+        @description = nil #: String?
         @inputs = Fields.new #: Fields
+        @requires = [] #: Array[Hash[Symbol, untyped]]
+        @ensures = [] #: Array[Hash[Symbol, untyped]]
         @steps = [] #: Array[Step]
         @outputs = [] #: Array[Symbol | Hash[Symbol, untyped]]
         @events = [] #: Array[Hash[Symbol, untyped]]
@@ -16,9 +19,27 @@ module ReasonMeThis
       #: Array[Hash[Symbol, untyped]]
       attr_reader :examples
 
+      # What the calculation works out, in words.
+      #: (String) -> void
+      def description(text)
+        @description = text
+      end
+
       #: { () [self: Fields] -> void } -> void
       def inputs(&block)
         @inputs.instance_eval(&block)
+      end
+
+      # A condition on the inputs. Facts that do not meet it are refused, with say as the reason.
+      #: (String, ?say: String?) -> void
+      def requires(condition, say: nil)
+        @requires << {that: condition, say:}.compact
+      end
+
+      # A condition true of every answer. A run that breaks it fails rather than give a wrong one.
+      #: (String, ?say: String?) -> void
+      def ensures(condition, say: nil)
+        @ensures << {that: condition, say:}.compact
       end
 
       #: (Symbol, String | Numeric | bool) -> Step
@@ -95,16 +116,18 @@ module ReasonMeThis
         @events << {name:, when: condition, data:}.compact
       end
 
-      # A worked example: facts with the outputs they should give, any of them, and the events they should set off. on: is
-      # the day it runs on, which chooses the versions of what the blueprint imports; without it, today.
-      #: (String, expect: Hash[Symbol, untyped], ?facts: Hash[Symbol, untyped], ?events: Array[Symbol]?, ?on: Date?) -> void
-      def example(name, expect:, facts: {}, events: nil, on: nil)
-        @examples << {name:, facts:, expect:, events:, on:}.compact
+      # A worked example: facts with the outputs they should give, any of them, and the events they should set off, or words
+      # from the reason they are refused. on: is the day it runs on, which chooses the versions of what the blueprint imports;
+      # without it, today.
+      #: (String, ?expect: Hash[Symbol, untyped]?, ?refused: String?, ?facts: Hash[Symbol, untyped], ?events: Array[Symbol]?, ?on: Date?) -> void
+      def example(name, expect: nil, refused: nil, facts: {}, events: nil, on: nil)
+        @examples << {name:, facts:, expect:, refused:, events:, on:}.compact
       end
 
       #: -> Hash[Symbol, untyped]
       def to_h
-        {inputs: @inputs.to_h, steps: @steps.map(&:to_h), outputs: @outputs, events: @events}.reject { |key, held| key != :steps && held.empty? }
+        {description: @description, inputs: @inputs.to_h, requires: @requires, steps: @steps.map(&:to_h), outputs: @outputs, ensures: @ensures,
+         events: @events}.reject { |key, held| key != :steps && (held.nil? || held.empty?) }
       end
     end
   end

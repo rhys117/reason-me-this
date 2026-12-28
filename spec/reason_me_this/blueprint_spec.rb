@@ -34,8 +34,7 @@ RSpec.describe ReasonMeThis::Blueprint do
           'on': 2026-07-01
         expect:
           due: 30.02
-        events:
-        - paid
+        events: [paid]
         calculation: deposit
     YAML
     expect(described_class.define { calculation(:hire) { outputs :total } }.cases).to eq([])
@@ -77,8 +76,7 @@ RSpec.describe ReasonMeThis::Blueprint do
       calculations:
         rate:
           steps: []
-          outputs:
-          - rates
+          outputs: [rates]
     YAML
   end
 
@@ -96,7 +94,7 @@ RSpec.describe ReasonMeThis::Blueprint do
           otherwise: 0
           rules: [{name: club, when: members >= 50, value: 15}, {name: group, when: members >= 20, value: 12}]
       - {name: "off", compare: {steps: [discount, loyalty], pick: highest}}
-      - {name: total, formula: 'ROUND(cost * (100 - off) / 100, 2)'}
+      - {name: total, formula: 'less(cost, off)'}
       - {name: deposit, formula: 'ROUND(total * 0.2, 2)', when: NOT(deposit_paid), else: 0}
       - {name: instalments, repeat: {calculation: instalment, times: 3, with: {total: total}, position: number}}
       - {name: note, formula: 'CONCAT("Booked for ", minutes, " minutes")'}

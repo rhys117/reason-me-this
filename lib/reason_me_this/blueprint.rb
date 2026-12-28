@@ -31,8 +31,10 @@ module ReasonMeThis
 
     #: -> void
     def initialize
+      @description = nil #: String?
       @imports = [] #: Array[String]
-      @tables = {} #: Hash[Symbol, Array[Hash[Symbol, untyped]]]
+      @tables = {} #: Hash[Symbol, Array[Hash[Symbol, untyped]] | Hash[Symbol, untyped]]
+      @functions = {} #: Hash[Symbol, Hash[Symbol, untyped]]
       @calculations = {} #: Hash[Symbol, Calculation]
     end
 
@@ -42,9 +44,22 @@ module ReasonMeThis
       @imports.concat(names)
     end
 
-    #: (Symbol, Array[Hash[Symbol, untyped]]) -> void
-    def table(name, rows)
-      @tables[name] = rows
+    # What the blueprint is for, in words.
+    #: (String) -> void
+    def description(text)
+      @description = text
+    end
+
+    # A list of rows, or a grid with its columns named once and a list of cells for each row, nil for a blank one.
+    #: (Symbol, ?Array[Hash[Symbol, untyped]]?, ?columns: Array[Symbol]?, ?rows: Array[Array[untyped]]?) -> void
+    def table(name, listed = nil, columns: nil, rows: nil)
+      @tables[name] = listed || {columns:, rows:}
+    end
+
+    # A formula with a name, for other formulas to call with the values it takes, in that order.
+    #: (Symbol, String, takes: Array[Symbol], ?description: String?) -> void
+    def function(name, formula, takes:, description: nil)
+      @functions[name] = {description:, takes:, formula:}.compact
     end
 
     # The first calculation is the one run when none is named.
@@ -57,7 +72,7 @@ module ReasonMeThis
 
     #: -> Hash[String, untyped]
     def to_h
-      document = {imports: @imports, tables: @tables}.reject { |_key, held| held.empty? }
+      document = {description: @description, imports: @imports, tables: @tables, functions: @functions}.reject { |_key, held| held.nil? || held.empty? }
       Blueprint.plain({**document, calculations: @calculations.transform_values(&:to_h)})
     end
 

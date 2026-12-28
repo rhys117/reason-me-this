@@ -138,7 +138,8 @@ document a blueprint file holds, so it is pushed, checked and run exactly as one
 
 ```ruby
 ROOM_HIRE = ReasonMeThis::Blueprint.define do
-  table :rates, [{period: "daytime", hourly: 60}, {period: "evening", hourly: 80}]
+  table :rates, columns: [:period, :hourly], rows: [["daytime", 60], ["evening", 80]]
+  function :less, "ROUND(amount * (100 - percent) / 100, 2)", takes: [:amount, :percent]
 
   calculation :hire do
     inputs do
@@ -150,6 +151,7 @@ ROOM_HIRE = ReasonMeThis::Blueprint.define do
         number :price
       end
     end
+    requires "hours > 0", say: "a hire is longer than nothing"
 
     lookup :hourly, table: :rates, where: {period: :period}, value: :hourly
     formula :cost, "hours * hourly + SUM(PLUCK(extras, price))"
@@ -157,14 +159,16 @@ ROOM_HIRE = ReasonMeThis::Blueprint.define do
       rule :member, "member", value: 10
       rule :long_hire, "hours >= 8", value: 15
     end
-    formula :total, "ROUND(cost * (100 - discount) / 100, 2)"
+    formula :total, "less(cost, discount)"
     formula(:deposit, "ROUND(total * 0.2, 2)").when("total > 200", else: 0)
 
     outputs :total, :discount
     output :deposit, type: :number
     event :long_hire, "hours >= 8", data: [:total]
+    ensures "total <= cost"
 
     example "a member for two hours", facts: {hours: 2, member: true}, expect: {total: 108, discount: 10}
+    example "no time at all", facts: {hours: 0}, refused: "longer than nothing"
   end
 end
 
@@ -182,9 +186,15 @@ ROOM_HIRE.to_h                                          # the document, with tex
   `group`, `compare` and `slice`, each taking the keys the blueprint format gives it. `step :name, :type, spec`
   writes a step of any other type.
 - `.when(condition, else: formula)` on any step makes it conditional.
+- `requires "condition", say: "why"` refuses facts that do not meet it, in the words of `say`, and `ensures "condition"`
+  fails a run whose answer breaks it.
+- `table :rates, columns: [...], rows: [[...], ...]` names the columns once, with nil for a blank cell; `table :rates, [{...}, ...]`
+  names them on each row. `function :less, "formula", takes: [:amount, :percent]` names a formula for others to call.
+- `description "..."` says what a blueprint or a calculation is for.
 - `import "rates"` at the top imports a blueprint by name or path.
 - `example "name", facts: {...}, expect: {...}` in a calculation is a worked example of it: the outputs those
-  facts should give, any of them, and with `events:` the events they should set off. With `on: Date.new(...)`
+  facts should give, any of them, and with `events:` the events they should set off. With `refused: "words"` in place of
+  `expect:`, the facts should be turned away for a reason with those words in it. With `on: Date.new(...)`
   it runs on that day, so the blueprints it imports by name are the versions in force then; without it, the
   ones in force today. `cases` is every example as the list a cases file holds, and `cases_yaml` is that file. They are no part of `to_h` or `yaml`.
 - `ReasonMeThis.prove(blueprint)` checks the blueprint and runs its examples without saving anything. It
