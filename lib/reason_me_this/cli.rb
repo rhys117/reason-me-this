@@ -24,7 +24,7 @@ module ReasonMeThis
 
       Publish and run definitions:
         push NAME BLUEPRINT [CASES]             save a definition's draft, checked and tested
-        publish NAME [--effective-from DATE] [--no-live] [--break-dependents]
+        publish NAME [--effective-from DATE] [--no-live] [--no-break-dependents]
                                                 publish the draft as the next version
         run NAME [--version N|draft|--on DATE] [...]
                                                 run a definition, or a shipped blueprint, by name
@@ -41,7 +41,8 @@ module ReasonMeThis
       cases when no CASES file is named.
       --on YYYY-MM-DD picks the version in effect that day. publish --effective-from makes the new version take
       effect on that day (today by default); --no-live keeps the version that is live now live, so the new one waits.
-      publish is refused when a definition that imports NAME would stop passing; --break-dependents publishes anyway.
+      publish goes ahead when a definition that imports NAME would stop passing, and says how it fails;
+      --no-break-dependents refuses instead.
       Every command but guide and describe needs RMT_API_KEY (create one at #{KEYS}).
       RMT_API_URL defaults to #{HOSTED}.
 
@@ -222,7 +223,7 @@ module ReasonMeThis
       OptionParser.new do |parser|
         parser.on('--effective-from DATE') { |day| options[:effective_from] = day }
         parser.on('--[no-]live') { |live| options[:live] = live }
-        parser.on('--break-dependents') { options[:break_dependents] = true }
+        parser.on('--[no-]break-dependents') { |broken| options[:break_dependents] = broken }
       end.parse!(argv)
       on_service(:post, "/definitions/#{argv.first}/publish", (options unless options.empty?)) do |status, answer|
         status == 201 ? answered(:published, answer, 0, name: argv.first) : answered(:report, answer, proven(answer))
