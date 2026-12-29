@@ -136,6 +136,12 @@ RSpec.describe ReasonMeThis::Client do
       expect(connection.requests).to eq([[:post, '/definitions/bill/publish', nil]])
     end
 
+    it 'asks for a refusal when it would break a definition that imports it, when told to' do
+      client.publish('bill', break_dependents: false)
+
+      expect(connection.requests).to eq([[:post, '/definitions/bill/publish', {break_dependents: false}]])
+    end
+
     it 'publishes to take effect on a day, keeping the live version live when asked' do
       client.publish('bill', effective_from: Date.new(2026, 12, 1), live: false)
 

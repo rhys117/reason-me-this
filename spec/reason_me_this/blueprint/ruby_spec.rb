@@ -88,10 +88,45 @@ RSpec.describe ReasonMeThis::Blueprint::Ruby do
     expect(built(ruby).to_h).to eq(document)
   end
 
+  it 'writes contracts, functions, tables that are grids and descriptions, and builds the same document' do
+    document = read(<<~YAML)
+      description: What a hire costs.
+      tables:
+        rates:
+          columns: [period, hourly, note]
+          rows:
+            - [day, 60, ~]
+            - [late, 99.5, after ten]
+      functions:
+        between: {description: Part of the way, takes: [low, high, share], formula: low + share * (high - low)}
+      calculations:
+        hire:
+          description: One hire.
+          inputs: {share: {type: number}}
+          requires:
+            - {that: share <= 1, say: a share is at most 1}
+            - {that: share >= 0}
+          steps: [{name: cost, formula: 'between(60, 99.5, share)'}]
+          outputs: [cost]
+          ensures: [{that: cost > 0}]
+    YAML
+
+    ruby = described_class.write(document, 'hire')
+
+    expect(ruby).to include("description 'What a hire costs.'",
+                            'table :rates, columns: [:period, :hourly, :note], rows: [',
+                            "['day', 60, nil],\n    ['late', BigDecimal('99.5'), 'after ten'],\n  ]",
+                            "function :between, 'low + share * (high - low)', takes: [:low, :high, :share], description: 'Part of the way'",
+                            "requires 'share <= 1', say: 'a share is at most 1'\n    requires 'share >= 0'", "ensures 'cost > 0'")
+    expect(built(ruby).to_h).to eq(document)
+    expect(read(built(ruby).yaml)).to eq(document)
+  end
+
   it 'says what cannot be written in Ruby' do
     expect { described_class.write(read('calculations: {hire: {steps: [{name: total, formula: 1, note: x}], outputs: [total]}}'), 'hire') }.
       to raise_error(described_class::Unwritable, 'step total has formula, note; a step has one step type')
     expect { described_class.write(read("version: 2\ncalculations: {}"), 'hire') }.
-      to raise_error(described_class::Unwritable, 'a blueprint has version, which cannot be written in Ruby; it takes imports, tables, calculations')
+      to raise_error(described_class::Unwritable,
+'a blueprint has version, which cannot be written in Ruby; it takes description, imports, tables, functions, calculations')
   end
 end

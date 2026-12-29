@@ -21,6 +21,7 @@ JSON when its output is not a terminal, so an agent can loop on it, and in text 
 export RMT_API_KEY=...                       # from https://reason-me-this.com/app/api_keys
 rmt guide                                    # how to build a blueprint
 rmt check bill.yml                           # exit 2 while it has problems
+rmt fmt bill.yml                             # write it the one way blueprints are laid out; --check only says
 rmt test bill.yml cases.yml                  # exit 3 while a case fails
 rmt push bill bill.yml cases.yml && rmt publish bill
 rmt publish bill --effective-from 2027-01-01 --no-live
@@ -34,12 +35,13 @@ rmt check bill.rb && rmt push bill bill.rb   # a .rb file is run and sent as the
 rmt test bill.rb                             # with the examples it gives as its cases
 ```
 
-`check`, `test` and `run` on a file send its text to the service and save nothing. Exit codes: 0 success,
+`check`, `fmt`, `test` and `run` on a file send its text to the service and save nothing there. Exit codes: 0 success,
 1 a run failed or no such definition or version, 2 problems, 3 a case failed, 64 usage, 69 the service could
 not be reached, 77 the key was refused. `rmt help` lists every command. `RMT_API_URL` points it at another
 service. `rmt run` and `rmt schema` take the live version, `--version N` or `draft`, or `--on YYYY-MM-DD` for
 the version in effect that day. `rmt publish` takes `--effective-from YYYY-MM-DD` (today by default) and
-`--no-live`, which keeps the live version live so the new one waits. `rmt schema` prints JSON even at a
+`--no-live`, which keeps the live version live so the new one waits. It goes ahead even when a definition that imports
+this one would stop passing, and says how it fails; `--no-break-dependents` refuses instead. `rmt schema` prints JSON even at a
 terminal.
 
 ## Configure
@@ -124,6 +126,9 @@ ReasonMeThis.definition("bill")     # => {name: "bill", yaml: "...", cases: "...
 
 `publish` takes `effective_from:`, the day the new version takes effect (today by default), and `live: false`
 to leave the version that is live now live, so the new one waits until it is made live on the service.
+The service tests every definition that imports this one with the draft in place, and answers how each does
+under `dependents`. It publishes even when one would stop passing; `break_dependents: false` refuses with `Rejected`
+instead, whose `#report` lists them.
 It answers what the service does: the new version, the day it takes effect and the live version. It used
 to answer the version number alone; read that as `publish("bill")[:version]`.
 
@@ -134,7 +139,8 @@ document a blueprint file holds, so it is pushed, checked and run exactly as one
 
 ```ruby
 ROOM_HIRE = ReasonMeThis::Blueprint.define do
-  table :rates, [{period: "daytime", hourly: 60}, {period: "evening", hourly: 80}]
+  table :rates, columns: [:period, :hourly], rows: [["daytime", 60], ["evening", 80]]
+  function :less, "ROUND(amount * (100 - percent) / 100, 2)", takes: [:amount, :percent]
 
   calculation :hire do
     inputs do
@@ -143,9 +149,10 @@ ROOM_HIRE = ReasonMeThis::Blueprint.define do
       boolean :member, default: false
       list :extras, default: [] do
         string :item
-        number :price
+        number :price, default: 0
       end
     end
+    requires "hours > 0", say: "a hire is longer than nothing"
 
     lookup :hourly, table: :rates, where: {period: :period}, value: :hourly
     formula :cost, "hours * hourly + SUM(PLUCK(extras, price))"
@@ -153,14 +160,16 @@ ROOM_HIRE = ReasonMeThis::Blueprint.define do
       rule :member, "member", value: 10
       rule :long_hire, "hours >= 8", value: 15
     end
-    formula :total, "ROUND(cost * (100 - discount) / 100, 2)"
+    formula :total, "less(cost, discount)"
     formula(:deposit, "ROUND(total * 0.2, 2)").when("total > 200", else: 0)
 
     outputs :total, :discount
     output :deposit, type: :number
     event :long_hire, "hours >= 8", data: [:total]
+    ensures "total <= cost"
 
     example "a member for two hours", facts: {hours: 2, member: true}, expect: {total: 108, discount: 10}
+    example "no time at all", facts: {hours: 0}, refused: "longer than nothing"
   end
 end
 
@@ -172,15 +181,37 @@ ROOM_HIRE.to_h                                          # the document, with tex
 
 - Names are symbols, and formulas and conditions are text, or a plain number or true or false.
 - An input is written by its type: `number`, `string`, `date`, `time`, `boolean` or `list`, with `default:`,
-  `optional:` and, on a number or a string, `one_of:`. A block on a `list` gives the fields of each row. `input :name,
-  :type, key: value` writes an input of any other type or with any other key.
+  `optional:` and, on a number or a string, `one_of:`. A block on a `list` gives the fields of each row,
+  and a field's `default:` goes to each row that leaves it out. `input :name, :type, key: value` writes an input of any
+  other type or with any other key.
 - A step is written by its type, name first: `formula`, `rules`, `lookup`, `decide`, `run`, `repeat`, `sum`,
-  `group`, `compare` and `slice`, each taking the keys the blueprint format gives it. `step :name, :type, spec`
-  writes a step of any other type.
+  `group`, `compare` and `slice`, each taking the keys the blueprint format gives it. What a `run` or `repeat` runs, a
+  `sum` adds up and a `compare` chooses between comes second, without its key:
+
+  ```ruby
+  run :priced, :session_price, over: :sessions, with: {member: "member"}
+  repeat :instalments, :instalment, times: 3, position: :number
+  sum :cost, :price, of: :priced
+  group :by_period, of: :priced, by: [:period], sum: [:price]
+  compare :discount, [:member_discount, :long_hire_discount], pick: :highest
+  decide :fee, table: :fees, given: {kilograms: :weight}, hit: :first, value: :fee
+  lookup :postage, table: :postage, value: :price, band: {by: :weight, up_to: :limit}
+  ```
+
+  A `band:` finds the row with the lowest edge the value is within. With `up_to:` a value on the edge is in that row, and
+  with `below:` it is in the next one.
+
+  `step :name, :type, spec` writes a step of any other type.
 - `.when(condition, else: formula)` on any step makes it conditional.
+- `requires "condition", say: "why"` refuses facts that do not meet it, in the words of `say`, and `ensures "condition"`
+  fails a run whose answer breaks it.
+- `table :rates, columns: [...], rows: [[...], ...]` names the columns once, with nil for a blank cell; `table :rates, [{...}, ...]`
+  names them on each row. `function :less, "formula", takes: [:amount, :percent]` names a formula for others to call.
+- `description "..."` says what a blueprint or a calculation is for.
 - `import "rates"` at the top imports a blueprint by name or path.
 - `example "name", facts: {...}, expect: {...}` in a calculation is a worked example of it: the outputs those
-  facts should give, any of them, and with `events:` the events they should set off. With `on: Date.new(...)`
+  facts should give, any of them, and with `events:` the events they should set off. With `refused: "words"` in place of
+  `expect:`, the facts should be turned away for a reason with those words in it. With `on: Date.new(...)`
   it runs on that day, so the blueprints it imports by name are the versions in force then; without it, the
   ones in force today. `cases` is every example as the list a cases file holds, and `cases_yaml` is that file. They are no part of `to_h` or `yaml`.
 - `ReasonMeThis.prove(blueprint)` checks the blueprint and runs its examples without saving anything. It

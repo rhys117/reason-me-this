@@ -62,9 +62,10 @@ module ReasonMeThis
 
     def push(name, yaml:, cases: '') = request(:put, at(name), {yaml:, cases:}, invalid: Rejected)
 
-    # live: false leaves the version that is live now live, so the new one waits.
-    def publish(name, effective_from: nil, live: nil)
-      body = {effective_from:, live:}.compact
+    # live: false leaves the version that is live now live, so the new one waits. break_dependents: false
+    # refuses when a definition that imports this one would stop passing; otherwise the answer's dependents say how each does.
+    def publish(name, effective_from: nil, live: nil, break_dependents: nil)
+      body = {effective_from:, live:, break_dependents:}.compact
       request(:post, at(name, :publish), (body unless body.empty?), invalid: Rejected)
     end
 
