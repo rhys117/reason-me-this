@@ -48,9 +48,8 @@ module ReasonMeThis
     end
 
     def run(name, facts, calculation: nil, version: nil, on: nil, trace: false)
-      name, version = pinned(name, version)
-      asked = {facts:, calculation:, version:, on:, trace: (true if trace)}.compact
-      answer = from_code?(name, version) ? request(:post, '/try', of_code(name:, **asked)) : request(:post, at(name, :run), asked)
+      asked = {facts:, calculation:, version: numbered(version), on:, trace: (true if trace)}.compact
+      answer = from_code?(name, asked[:version]) ? request(:post, '/try', of_code(name:, **asked)) : request(:post, at(name, :run), asked)
       return Answer.new(answer) unless trace
 
       Explanation.new(outputs: Answer.new(answer[:outputs]), steps: answer[:steps], version: answer[:version],
@@ -78,9 +77,8 @@ module ReasonMeThis
 
     # The JSON Schemas of a calculation's inputs and outputs, with string keys and values as sent, for a validator.
     def schema(name, calculation: nil, version: nil, on: nil)
-      name, version = pinned(name, version)
-      asked = {calculation:, version:, on:}.compact
-      return request(:post, '/try/schema', of_code(name:, **asked), invalid: InvalidRequest, read: false) if from_code?(name, version)
+      asked = {calculation:, version: numbered(version), on:}.compact
+      return request(:post, '/try/schema', of_code(name:, **asked), invalid: InvalidRequest, read: false) if from_code?(name, asked[:version])
 
       query = URI.encode_www_form(Values.write(asked))
       request(:get, [at(name, :schema), *(query unless query.empty?)].join('?'), invalid: InvalidRequest, read: false)
@@ -106,11 +104,8 @@ module ReasonMeThis
 
     def at(name, *action) = ['/definitions', name, *action].join('/')
 
-    def pinned(name, version)
-      name, pin = name.to_s.split('@', 2)
-      version ||= pin&.match?(/\A\d+\z/) ? Integer(pin) : pin
-      [name, (version unless version.to_s == 'latest')]
-    end
+    # The latest is what runs when no version is asked for.
+    def numbered(version) = (version unless version.to_s == 'latest')
 
     def request(method, path, body = nil, invalid: InvalidFacts, read: true)
       status, answer = @connection.request(method, path, body)

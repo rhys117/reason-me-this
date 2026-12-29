@@ -17,8 +17,8 @@ RSpec.describe ReasonMeThis::Client do
       expect(connection.requests).to eq([[:post, '/definitions/sales_commission/run', {facts: {deals: []}, calculation: :year}]])
     end
 
-    it 'runs the published version a name is pinned to' do
-      client.run('sales_commission@3', {})
+    it 'runs the published version asked for' do
+      client.run('sales_commission', {}, version: 3)
 
       expect(connection.requests.last).to eq([:post, '/definitions/sales_commission/run', {facts: {}, version: 3}])
     end
@@ -29,10 +29,11 @@ RSpec.describe ReasonMeThis::Client do
       expect(connection.requests.last.last).to eq(facts: {}, on: Date.new(2026, 7, 1))
     end
 
-    it 'runs the version asked for, which wins over a pinned name' do
-      client.run('sales_commission@3', {}, version: 'draft')
+    it 'runs the draft, and asks for no version when asked for the latest' do
+      client.run('sales_commission', {}, version: 'draft')
+      client.run('sales_commission', {}, version: 'latest')
 
-      expect(connection.requests.last.last).to eq(facts: {}, version: 'draft')
+      expect(connection.requests.map(&:last)).to eq([{facts: {}, version: 'draft'}, {facts: {}}])
     end
   end
 
@@ -260,8 +261,8 @@ RSpec.describe ReasonMeThis::Client do
       expect(connection.requests).to eq([[:get, '/definitions/bill/schema', nil]])
     end
 
-    it 'asks for a calculation of a pinned or given version, or the one in effect on a day' do
-      client.schema('bill@3', calculation: :year)
+    it 'asks for a calculation of a version, or the one in effect on a day' do
+      client.schema('bill', version: 3, calculation: :year)
       client.schema('bill', on: Date.new(2026, 7, 1))
 
       expect(connection.requests.map { |request| request[1] }).to eq(

@@ -8,7 +8,7 @@ RSpec.describe ReasonMeThis::Model do
 
       def initialize(deals) = @deals = deals
 
-      reasons :statement, with: 'sales_commission@3', calculation: :year do
+      reasons :statement, with: 'sales_commission', version: 3, calculation: :year do
         facts { |year| {deals: deals.select { |deal| deal[:closed].year == year }} }
       end
     end

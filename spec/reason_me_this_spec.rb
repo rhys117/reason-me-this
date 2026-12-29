@@ -8,7 +8,7 @@ RSpec.describe ReasonMeThis do
   it 'runs on the default client, built from the configuration' do
     described_class.configure { |config| config.connection = connection }
 
-    expect(described_class.run('bill@2', {hours: 1}).total).to eq(BigDecimal('2.3'))
+    expect(described_class.run('bill', {hours: 1}, version: 2).total).to eq(BigDecimal('2.3'))
     expect(connection.requests).to eq([[:post, '/definitions/bill/run', {facts: {hours: 1}, version: 2}]])
   end
 

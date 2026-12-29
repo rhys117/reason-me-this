@@ -104,9 +104,15 @@ RSpec.describe ReasonMeThis::Blueprint do
     )
   end
 
+  it 'takes the version of an import apart from its name, one import at a time' do
+    expect { described_class.define { import 'rates@3' } }.to raise_error(ArgumentError, "write rates@3 as import 'rates', version: 3")
+    expect { described_class.define { import 'rates', 'fees', version: 3 } }.to raise_error(ArgumentError, 'import rates, fees one at a time to give a version')
+  end
+
   it 'writes imports, list rows and their defaults, a band up to its edge, the words an input takes and a repeat that runs until an output is true' do
     blueprint = described_class.define do
       import 'rates', 'shared/tables.yml'
+      import 'fees', version: 3
       calculation :rounds do
         inputs do
           list(:blows) { number :damage, default: 1 }
@@ -120,7 +126,7 @@ RSpec.describe ReasonMeThis::Blueprint do
     end
 
     expect(blueprint.to_h).to eq(read(<<~YAML))
-      imports: [rates, shared/tables.yml]
+      imports: [rates, shared/tables.yml, fees@3]
       calculations:
         rounds:
           inputs:

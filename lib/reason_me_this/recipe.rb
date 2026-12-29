@@ -1,10 +1,10 @@
 module ReasonMeThis
-  Recipe = Data.define(:blueprint, :calculation, :facts, :savings, :hooks, :handlers, :receipts) do
-    def self.build(with:, calculation:, &steps)
+  Recipe = Data.define(:blueprint, :version, :calculation, :facts, :savings, :hooks, :handlers, :receipts) do
+    def self.build(with:, version:, calculation:, &steps)
       builder = Recipe::Builder.new
       builder.instance_eval(&steps) if steps
-      new(blueprint: with, calculation:, facts: builder.facts || proc { {} }, savings: builder.savings, hooks: builder.hooks, handlers: builder.handlers,
-          receipts: builder.receipts)
+      new(blueprint: with, version:, calculation:, facts: builder.facts || proc { {} }, savings: builder.savings, hooks: builder.hooks,
+          handlers: builder.handlers, receipts: builder.receipts)
     end
   end
 
