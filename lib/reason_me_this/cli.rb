@@ -63,9 +63,6 @@ module ReasonMeThis
       77 the service refused the key
     TEXT
 
-    class Unreadable < Error
-    end
-
     WORKFLOW = <<~MARKDOWN.freeze
       # Building a blueprint
 
@@ -339,29 +336,10 @@ module ReasonMeThis
       raise Unreadable.new("The blueprint is not valid YAML: #{e.message}")
     end
 
-    def blueprint(path) = path.end_with?('.rb') ? built(path).yaml : File.read(path)
+    def blueprint(path) = BlueprintFile.new(path).yaml
 
     # The cases file, or without one the examples a Ruby file gives.
-    def cases(blueprint, path = nil)
-      return File.read(path) if path
-
-      built(blueprint).cases_yaml if blueprint.end_with?('.rb')
-    end
-
-    # A Ruby file is run for the blueprint it ends with.
-    def built(path)
-      built = evaluated(path)
-      return built if built.is_a?(Blueprint)
-
-      raise Unreadable.new("#{path} should end with the blueprint it builds, a ReasonMeThis::Blueprint, not #{built.inspect}")
-    end
-
-    def evaluated(path)
-      Module.new.module_eval(File.read(path), path)
-    rescue ScriptError, StandardError => e
-      line = e.backtrace_locations&.find { |location| location.path == path }&.lineno
-      raise Unreadable.new("#{path} could not be run: #{e.class}: #{e.message}#{" (line #{line})" if line}")
-    end
+    def cases(blueprint, path = nil) = path ? File.read(path) : BlueprintFile.new(blueprint).cases
 
     def write_new(files, force: false)
       existing = force ? [] : files.keys.select { |path| File.exist?(path) }
