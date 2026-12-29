@@ -1,3 +1,5 @@
+require 'tmpdir'
+
 RSpec.describe ReasonMeThis::Client do
   subject(:client) { described_class.new(connection:) }
 
@@ -60,6 +62,94 @@ RSpec.describe ReasonMeThis::Client do
         expect(client.explain('bill', {hours: 2}).events).to eq([ReasonMeThis::Event.new(name: :over_limit, data: {over_by: BigDecimal('20.5')})])
       end
     end
+  end
+
+  context 'when it runs the versions in the code' do
+    subject(:client) { described_class.new(connection:, blueprints: folder, versions: :code) }
+
+    let(:folder) { Dir.mktmpdir }
+    let(:sent) { [{name: 'bill', version: 1, yaml: 'calculations: {}'}] }
+
+    before do
+      Dir.mkdir(File.join(folder, 'bill'))
+      File.write(File.join(folder, 'bill/v1.yml'), 'calculations: {}')
+    end
+
+    after { FileUtils.remove_entry(folder) }
+
+    it 'sends them with the facts, on the day asked for' do
+      client.run('bill', {hours: 1}, calculation: :total, on: Date.new(2027, 7, 1))
+
+      expect(connection.requests).
+        to eq([[:post, '/try', {blueprints: sent, name: 'bill', facts: {hours: 1}, calculation: :total, on: Date.new(2027, 7, 1)}]])
+    end
+
+    it 'reads the files again for each run' do
+      client.run('bill', {})
+      File.write(File.join(folder, 'bill/v1.yml'), 'edited')
+      client.run('bill', {})
+
+      expect(connection.requests.map { |request| request.last[:blueprints].first[:yaml] }).to eq(['calculations: {}', 'edited'])
+    end
+
+    it 'runs the version of that number when the code holds it' do
+      client.run('bill', {}, version: 1)
+      client.schema('bill', version: 1)
+
+      expect(connection.requests).to eq([[:post, '/try', {blueprints: sent, name: 'bill', facts: {}, version: 1}],
+                                         [:post, '/try/schema', {blueprints: sent, name: 'bill', version: 1}]])
+    end
+
+    it 'runs the published version for a number and a name the code does not hold, and for the draft' do
+      client.run('bill', {}, version: 2)
+      client.run('bill', {}, version: 'draft')
+      client.run('fee', {})
+
+      expect(connection.requests.map { |request| request[1] }).to eq([*(['/definitions/bill/run'] * 2), '/definitions/fee/run'])
+    end
+
+    it 'runs the one in the code for the latest' do
+      client.run('bill', {}, version: 'latest')
+
+      expect(connection.requests).to eq([[:post, '/try', {blueprints: sent, name: 'bill', facts: {}}]])
+    end
+
+    it 'answers their schema' do
+      client.schema('bill', calculation: :total)
+
+      expect(connection.requests).to eq([[:post, '/try/schema', {blueprints: sent, name: 'bill', calculation: :total}]])
+    end
+
+    context 'with the steps' do
+      let(:body) { {'outputs' => {'total' => '6'}, 'steps' => [], 'version' => 1} }
+
+      it 'explains one, giving the number of the version that ran' do
+        expect(client.explain('bill', {})).to have_attributes(version: 1, outputs: have_attributes(total: 6))
+      end
+    end
+
+    context 'with a blueprint to prove' do
+      let(:body) { {'problems' => [], 'passed' => 0, 'failed' => 0, 'cases' => []} }
+
+      it 'checks it beside them' do
+        client.prove(ReasonMeThis::Blueprint.define { calculation(:fee) { formula :fee, '6' } })
+
+        expect(connection.requests.last).to match([:post, '/check', hash_including(blueprints: sent)])
+      end
+    end
+
+    context 'when the service refuses a schema' do
+      let(:status) { 422 }
+      let(:body) { {'problems' => ['there is no calculation total']} }
+
+      it 'raises InvalidRequest' do
+        expect { client.schema('bill') }.to raise_error(ReasonMeThis::InvalidRequest)
+      end
+    end
+  end
+
+  it 'refuses a setting for versions it does not know' do
+    expect { described_class.new(connection:, versions: :planned) }.to raise_error(ReasonMeThis::Error, 'versions should be :published or :code, not :planned')
   end
 
   describe '#prove' do

@@ -89,6 +89,22 @@ Each version keeps the commit it came from, as `git describe` gives it; name it 
 checkout. `--in DIR` reads another folder. In CI, plan on a pull request with a key that has `definitions:draft`, and
 apply on the main branch with one that has `definitions:publish`, one workspace and key for each environment.
 
+`config.versions` picks where the versions your app runs come from. In development, run your files as you have them, so an
+edit counts on the next run with nothing to publish; in production, run what is published:
+
+```ruby
+ReasonMeThis.configure do |config|
+  config.versions = Rails.env.production? ? :published : :code
+end
+```
+
+With `:code` the service runs the files you have now and saves nothing: the run is not recorded and no webhook is sent. It
+takes the version in force today, the one in force `on:` a day or the `version:` you ask for, by the same numbers as when
+they are published, and a blueprint that imports another takes the one in your code first. A name or a number that is not in
+your code and `version: "draft"` run as they do with `:published`, which is the default. `prove` checks a blueprint against
+the others in your code. The key needs `definitions:draft`, and `config.blueprints` names the folder when it is not
+`config/blueprints`.
+
 ## Configure
 
 ```ruby
