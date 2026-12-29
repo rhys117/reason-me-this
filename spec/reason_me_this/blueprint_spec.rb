@@ -104,14 +104,16 @@ RSpec.describe ReasonMeThis::Blueprint do
     )
   end
 
-  it 'writes imports, list rows, the words an input takes and a repeat that runs until an output is true' do
+  it 'writes imports, list rows and their defaults, a band up to its edge, the words an input takes and a repeat that runs until an output is true' do
     blueprint = described_class.define do
       import 'rates', 'shared/tables.yml'
       calculation :rounds do
         inputs do
-          list(:blows) { number :damage }
+          list(:blows) { number :damage, default: 1 }
           string :difficulty, one_of: %w[regular hard]
+          number :strength
         end
+        lookup :armour, table: :armour, value: :armour, band: {by: :strength, up_to: :limit}
         repeat :fight, :round, until: :over, limit: 50, carry: {standing: :standing_after}, start: {standing: 10}
         outputs :fight
       end
@@ -122,9 +124,11 @@ RSpec.describe ReasonMeThis::Blueprint do
       calculations:
         rounds:
           inputs:
-            blows: {type: list, of: {damage: {type: number}}}
+            blows: {type: list, of: {damage: {type: number, default: 1}}}
             difficulty: {type: string, one_of: [regular, hard]}
+            strength: {type: number}
           steps:
+            - {name: armour, lookup: {table: armour, where: {}, value: armour, band: {by: strength, up_to: limit}}}
             - {name: fight, repeat: {calculation: round, until: over, limit: 50, carry: {standing: standing_after}, start: {standing: 10}}}
           outputs: [fight]
     YAML

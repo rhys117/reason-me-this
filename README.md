@@ -149,7 +149,7 @@ ROOM_HIRE = ReasonMeThis::Blueprint.define do
       boolean :member, default: false
       list :extras, default: [] do
         string :item
-        number :price
+        number :price, default: 0
       end
     end
     requires "hours > 0", say: "a hire is longer than nothing"
@@ -181,8 +181,9 @@ ROOM_HIRE.to_h                                          # the document, with tex
 
 - Names are symbols, and formulas and conditions are text, or a plain number or true or false.
 - An input is written by its type: `number`, `string`, `date`, `time`, `boolean` or `list`, with `default:`,
-  `optional:` and, on a number or a string, `one_of:`. A block on a `list` gives the fields of each row. `input :name,
-  :type, key: value` writes an input of any other type or with any other key.
+  `optional:` and, on a number or a string, `one_of:`. A block on a `list` gives the fields of each row,
+  and a field's `default:` goes to each row that leaves it out. `input :name, :type, key: value` writes an input of any
+  other type or with any other key.
 - A step is written by its type, name first: `formula`, `rules`, `lookup`, `decide`, `run`, `repeat`, `sum`,
   `group`, `compare` and `slice`, each taking the keys the blueprint format gives it. What a `run` or `repeat` runs, a
   `sum` adds up and a `compare` chooses between comes second, without its key:
@@ -194,7 +195,11 @@ ROOM_HIRE.to_h                                          # the document, with tex
   group :by_period, of: :priced, by: [:period], sum: [:price]
   compare :discount, [:member_discount, :long_hire_discount], pick: :highest
   decide :fee, table: :fees, given: {kilograms: :weight}, hit: :first, value: :fee
+  lookup :postage, table: :postage, value: :price, band: {by: :weight, up_to: :limit}
   ```
+
+  A `band:` finds the row with the lowest edge the value is within. With `up_to:` a value on the edge is in that row, and
+  with `below:` it is in the next one.
 
   `step :name, :type, spec` writes a step of any other type.
 - `.when(condition, else: formula)` on any step makes it conditional.

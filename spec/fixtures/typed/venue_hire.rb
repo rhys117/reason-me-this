@@ -14,7 +14,7 @@ VENUE_HIRE = ReasonMeThis::Blueprint.define do
       list :sessions do
         time :from
         time :to
-        string :room, optional: true
+        string :room, default: 'hall'
       end
       list :breaks, default: []
       number :overtime_after, default: 480
