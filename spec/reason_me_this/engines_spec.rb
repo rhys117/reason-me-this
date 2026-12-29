@@ -298,11 +298,9 @@ RSpec.describe ReasonMeThis::Engines do
       end
 
       before do
-        FileUtils.mkdir_p(File.join(blueprints, 'rates/v1'))
-        FileUtils.mkdir_p(File.join(blueprints, 'rates/v2'))
-        File.write(File.join(blueprints, 'rates/versions.yml'), "- {version: 1}\n- {version: 2, effective_from: 2026-07-01}\n")
-        {1 => 50, 2 => 60}.each do |number, hourly|
-          File.write(File.join(blueprints, "rates/v#{number}/blueprint.yml"),
+        FileUtils.mkdir_p(File.join(blueprints, 'rates'))
+        {'v1' => 50, 'v2-2026-07-01' => 60}.each do |named, hourly|
+          File.write(File.join(blueprints, "rates/#{named}.yml"),
                      "calculations: {hire: {inputs: {hours: {type: number}}, steps: [{name: total, formula: hours * #{hourly}}], outputs: [total]}}")
         end
       end

@@ -39,10 +39,20 @@ module ReasonMeThis
         schema NAME [--version N|draft|--on DATE] [--calculation NAME]
                                                 print JSON Schemas for a calculation's inputs and outputs
         list                                    list the definitions and their published versions
-        pull NAME [--dir DIR] [--ruby]          write DIR/NAME/blueprint.yml and cases.yml; --ruby writes blueprint.rb
 
       Keep a blueprint as Ruby:
         ruby BLUEPRINT                          write a YAML blueprint file as the Ruby that builds it, beside it
+
+      Keep blueprints in an app's code, a file for each version: config/blueprints/NAME/v1.yml (or .rb) and
+      v2-2027-07-01.yml, with their examples in v1.cases.yml and v2.cases.yml:
+        next NAME [--from DATE]                 copy the version in force on DATE (today, in UTC, by default) as the next one
+        pull NAME [--ruby]                      write the versions the code does not have
+          --draft                               write the draft instead, as the next version
+        plan                                    say how they differ from what is published, and publish nothing
+        apply [--revision REVISION]             publish what differs, all of them or none
+          --overwrite                           go ahead though it undoes what was done on the site
+          --no-break-dependents                 refuse when a definition it does not publish would stop passing
+      Each takes --in DIR for a folder other than config/blueprints.
 
       A BLUEPRINT ending in .yml, .yaml or .rb or containing a / is a file; anything else is a name. A .rb file
       is run, and the ReasonMeThis::Blueprint it ends with is sent as YAML, with the examples it gives as its
@@ -59,7 +69,7 @@ module ReasonMeThis
         --text                                  answer in text (the default at a terminal)
 
       Exit codes: 0 success, 1 a run failed or the service has no such definition or version (404, 410),
-      2 the blueprint has problems or is not laid out, 3 a case failed, 64 usage, 69 the service could not be reached,
+      2 the blueprint has problems, is not laid out, or cannot be applied, 3 a case failed, 64 usage, 69 the service could not be reached,
       77 the service refused the key
     TEXT
 
@@ -131,8 +141,9 @@ module ReasonMeThis
     def dispatch(command, argv)
       case command
       when 'guide', 'describe', 'list' then send(command)
-      when 'skills' then skills(argv)
-      when 'check', 'fmt', 'test', 'run', 'schema', 'push', 'publish', 'pull', 'ruby' then argv.first ? send(command, argv) : usage
+      when 'skills', 'plan', 'apply' then send(command, argv)
+      when 'check', 'fmt', 'test', 'run', 'schema', 'push', 'publish', 'pull', 'ruby' then argv.any? ? send(command, argv) : usage
+      when 'next' then argv.any? ? following(argv) : usage
       else usage
       end
     end
@@ -304,29 +315,107 @@ module ReasonMeThis
       end
     end
 
+    def plan(argv)
+      on_service(:post, '/releases/plan', release(argv)) do |status, answer|
+        next answered(:refusal, answer, 1) unless status == 200
+
+        answered(:plan, answer, answer['blocked'] ? 2 : 0)
+      end
+    end
+
+    def apply(argv)
+      body = release(argv)
+      on_service(:post, '/releases', {revision: revision, **body}) do |status, answer|
+        next answered(:applied, answer, 0) if status == 201
+
+        answer.key?('changes') ? answered(:plan, answer, 2) : answered(:refusal, answer, 1)
+      end
+    end
+
+    def release(argv)
+      folder = WorkingCopy::FOLDER
+      options = {}
+      OptionParser.new do |parser|
+        parser.on('--in DIR') { |dir| folder = dir }
+        parser.on('--revision REVISION') { |revision| options[:revision] = revision }
+        parser.on('--overwrite') { options[:overwrite] = true }
+        parser.on('--[no-]break-dependents') { |broken| options[:break_dependents] = broken }
+      end.parse!(argv)
+      {**options, blueprints: WorkingCopy.new(folder).blueprints}
+    end
+
+    # The commit checked out, marked when there are edits it does not have.
+    def revision
+      IO.popen(%w[git describe --always --dirty --exclude *], err: File::NULL, &:read).strip
+    rescue Errno::ENOENT
+      ''
+    end
+
     def list
       on_service(:get, '/definitions') { |status, answer| status == 200 ? answered(:definitions, answer, 0) : answered(:refusal, answer, 1) }
     end
 
     def pull(argv)
-      options = {dir: '.'}
+      folder = WorkingCopy::FOLDER
+      draft = ruby = false
       OptionParser.new do |parser|
-        parser.on('--dir DIR') { |dir| options[:dir] = dir }
-        parser.on('--ruby') { options[:ruby] = true }
+        parser.on('--in DIR') { |dir| folder = dir }
+        parser.on('--ruby') { ruby = true }
+        parser.on('--draft') { draft = true }
       end.parse!(argv)
+      copy = WorkingCopy.new(folder)
       name = argv.first
+      on_service(:get, "/definitions/#{name}/versions") do |status, answer|
+        next answered(:refusal, answer, 1) unless status == 200
+        next pull_draft(copy, name, answer['versions'], ruby:) if draft
+
+        lacking = answer['versions'].reject { |version| version['retired'] || copy.include?(name, version['number']) }
+        write_new(lacking.map { |version| filed(copy, name, version, ruby:) }.reduce({}, :merge))
+      end
+    end
+
+    def pull_draft(copy, name, published, ruby:)
       on_service(:get, "/definitions/#{name}") do |status, answer|
         next answered(:refusal, answer, 1) unless status == 200
 
-        kept = options[:ruby] ? {'blueprint.rb' => as_ruby(answer['yaml'], name)} : {'blueprint.yml' => answer['yaml']}
-        write_new({**kept, 'cases.yml' => answer['cases']}.transform_keys { |file| File.join(options[:dir], name, file) })
+        number = [*copy.of(name).map(&:number), *published.map { |version| version['number'] }].max.to_i + 1
+        write_new(filed(copy, name, {'number' => number, 'effective_from' => (today if number > 1), **answer.slice('yaml', 'cases')}, ruby:))
       end
     end
+
+    # The files that hold a version, by path.
+    def filed(copy, name, version, ruby:)
+      number, day, yaml, cases = version.values_at('number', 'effective_from', 'yaml', 'cases')
+      {copy.path(name, number, day, ruby ? '.rb' : '.yml') => ruby ? as_ruby(yaml, name) : yaml,
+       **(cases.to_s.empty? ? {} : {copy.cases_path(name, number) => cases})}
+    end
+
+    def following(argv)
+      folder = WorkingCopy::FOLDER
+      from = today
+      OptionParser.new do |parser|
+        parser.on('--in DIR') { |dir| folder = dir }
+        parser.on('--from DATE') { |day| from = Date.iso8601(day).iso8601 }
+      end.parse!(argv)
+      copy = WorkingCopy.new(folder)
+      name = argv.first
+      before = copy.in_force(name, from) or raise Unreadable.new("#{folder} has no #{name} to follow; its first version is #{copy.path(name, 1, nil, '.yml')}")
+
+      number = copy.of(name).last.number + 1
+      cases = copy.cases_path(name, before.number)
+      write_new({copy.path(name, number, from, File.extname(before.path)) => File.read(before.path),
+                 **(File.exist?(cases) ? {copy.cases_path(name, number) => File.read(cases)} : {})})
+    rescue Date::Error
+      raise Unreadable.new('--from should be a date written YYYY-MM-DD')
+    end
+
+    # The service's day, which is when a version from today begins to run there.
+    def today = Time.now.utc.to_date.iso8601
 
     def ruby(argv)
       path = argv.first
       name = File.basename(path, '.*')
-      name = File.basename(File.dirname(File.expand_path(path))) if name == 'blueprint'
+      name = File.basename(File.dirname(File.expand_path(path))) if name == 'blueprint' || WorkingCopy::VERSION.match?(File.basename(path))
       write_new({"#{path.sub(/\.ya?ml\z/, '')}.rb" => as_ruby(File.read(path), name)})
     end
 

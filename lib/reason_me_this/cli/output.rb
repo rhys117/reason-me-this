@@ -1,3 +1,5 @@
+require 'reason_me_this/cli/output/release_text'
+
 module ReasonMeThis
   class CLI
     module Output
@@ -19,6 +21,8 @@ module ReasonMeThis
       end
 
       class Text
+        include ReleaseText
+
         def initialize(out, colour:)
           @out = out
           @colour = colour
@@ -121,7 +125,11 @@ module ReasonMeThis
           table([%w[NAME PUBLISHED UPDATED], *rows]).join("\n")
         end
 
-        def created(answer) = answer[:created].map { |path| "Wrote #{path}" }.join("\n")
+        def created(answer)
+          return tick('Nothing to write: the code has every version') if answer[:created].empty?
+
+          answer[:created].map { |path| "Wrote #{path}" }.join("\n")
+        end
 
         def skills(answer) = answer[:skills].map { |skill| "#{bold(skill[:name])}\n  #{skill[:description]}" }.join("\n")
 

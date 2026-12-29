@@ -10,6 +10,8 @@ module ReasonMeThis
     # The examples a Ruby file gives, as a cases file, or nil.
     def cases = (built.cases_yaml if ruby?)
 
+    def examples? = ruby? && built.cases.any?
+
     private
 
     def ruby? = @path.end_with?('.rb')

@@ -264,13 +264,63 @@ RSpec.describe ReasonMeThis::CLI do
       expect(rmt('list', '--text')).to eq(0)
       expect(out.string).to include('total', 'v4', '2026-11-05')
     end
+  end
 
-    it 'pulls a definition into files and will not overwrite them' do
-      answers[[:get, '/definitions/total']] = [200, {'yaml' => blueprint, 'cases' => ''}]
+  describe 'next and pull, for the versions an app keeps in its code' do
+    def versions
+      [{'number' => 1, 'effective_from' => nil, 'retired' => false, 'yaml' => 'one', 'cases' => ''},
+       {'number' => 2, 'effective_from' => '2026-07-01', 'retired' => false, 'yaml' => 'two', 'cases' => 'cases'},
+       {'number' => 3, 'effective_from' => '2026-08-01', 'retired' => true, 'yaml' => 'three', 'cases' => ''}]
+    end
 
-      expect(rmt('pull', 'total', '--dir', 'pulled')).to eq(0)
-      expect(File.read('pulled/total/blueprint.yml')).to eq(blueprint)
-      expect(rmt('pull', 'total', '--dir', 'pulled')).to eq(1)
+    before do
+      answers[[:get, '/definitions/total/versions']] = [200, {'versions' => versions}]
+      answers[[:get, '/definitions/total']] = [200, {'yaml' => blueprint, 'cases' => 'drafted'}]
+      allow(Time).to receive(:now).and_return(Time.new(2026, 12, 31, 8, 0, 0, '+10:00'))
+    end
+
+    def held = Dir.glob('config/blueprints/total/*').to_h { |path| [File.basename(path), File.read(path)] }
+
+    it 'pulls the versions the code does not have, but for retired ones, and leaves those it has' do
+      FileUtils.mkdir_p('config/blueprints/total')
+      File.write('config/blueprints/total/v1.yml', 'mine')
+
+      expect(rmt('pull', 'total')).to eq(0)
+      expect(held).to eq('v1.yml' => 'mine', 'v2-2026-07-01.yml' => 'two', 'v2.cases.yml' => 'cases')
+      rmt('pull', 'total', '--text')
+      expect(out.string.lines.last).to eq("✓ Nothing to write: the code has every version\n")
+    end
+
+    it 'pulls the draft as the next version, from today, or as the first when there is none' do
+      expect(rmt('pull', 'total', '--draft')).to eq(0)
+      expect(held).to eq('v4-2026-12-30.yml' => blueprint, 'v4.cases.yml' => 'drafted')
+      answers[[:get, '/definitions/total/versions']] = [200, {'versions' => []}]
+      rmt('pull', 'total', '--draft', '--in', 'other')
+
+      expect(Dir.children('other/total')).to contain_exactly('v1.yml', 'v1.cases.yml')
+    end
+
+    it 'exits 1 for a definition the service does not have' do
+      answers[[:get, '/definitions/total/versions']] = [404, {'error' => 'no definition named total'}]
+
+      expect(rmt('pull', 'total')).to eq(1)
+    end
+
+    it 'copies the version in force on the day given, or today in UTC, and its examples as the next, with no service' do
+      rmt('pull', 'total')
+      connection.requests.clear
+
+      expect(rmt('next', 'total', '--from', '2027-07-01')).to eq(0)
+      File.write('config/blueprints/total/v3-2027-07-01.yml', 'for July')
+      expect(rmt('next', 'total')).to eq(0)
+      expect(held).to include('v3-2027-07-01.yml' => 'for July', 'v3.cases.yml' => 'cases', 'v4-2026-12-30.yml' => 'two', 'v4.cases.yml' => 'cases')
+      expect(connection.requests).to eq([])
+    end
+
+    it 'has nothing to copy for a name the code does not hold, nor a day it cannot read' do
+      expect(rmt('next', 'fee')).to eq(2)
+      expect(json).to eq('problems' => ['config/blueprints has no fee to follow; its first version is config/blueprints/fee/v1.yml'])
+      expect(rmt('next', 'fee', '--from', 'July')).to eq(2)
     end
   end
 
@@ -303,11 +353,11 @@ RSpec.describe ReasonMeThis::CLI do
     end
 
     it 'pulls a definition as Ruby' do
-      answers[[:get, '/definitions/total']] = [200, {'yaml' => blueprint, 'cases' => ''}]
+      answers[[:get, '/definitions/total/versions']] = [200, {'versions' => [{'number' => 1, 'yaml' => blueprint, 'cases' => ''}]}]
 
       expect(rmt('pull', 'total', '--ruby')).to eq(0)
-      expect(File.read('total/blueprint.rb')).to eq(ruby)
-      expect(File.exist?('total/blueprint.yml')).to be(false)
+      expect(File.read('config/blueprints/total/v1.rb')).to eq(ruby)
+      expect(Dir.children('config/blueprints/total')).to eq(['v1.rb'])
     end
 
     it 'checks, tests, runs and pushes a Ruby file as the YAML it builds' do
@@ -353,6 +403,119 @@ RSpec.describe ReasonMeThis::CLI do
                                     'other.rb should end with the blueprint it builds, a ReasonMeThis::Blueprint, not 2',
                                     'a blueprint has version, which cannot be written in Ruby', 'The blueprint is not valid YAML')
       expect(connection.requests).to eq([])
+    end
+  end
+
+  describe 'plan and apply' do
+    def change(action, name = 'rates', version: 1, **known)
+      {name:, version:, action:, effective_from: nil, replaces: nil, by_hand: [], notes: [], **known}
+    end
+
+    def judged(passed: 1, failed: 0, **known) = {problems: [], passed:, failed:, failures: failed.zero? ? [] : failing, **known}
+
+    def planned(*changes, **known) = JSON.parse(JSON.generate({blocked: false, refusals: [], breaks: [], changes:, **known}))
+
+    def released = {blueprints: [{name: 'rates', version: 1, yaml: blueprint}, {name: 'rates', version: 2, effective_from: '2027-07-01', yaml: 'later'}]}
+
+    before do
+      FileUtils.mkdir_p('config/blueprints/rates')
+      File.write('config/blueprints/rates/v1.yml', blueprint)
+      File.write('config/blueprints/rates/v2-2027-07-01.yml', 'later')
+    end
+
+    it 'sends the blueprints the code holds, and exits 2 when the plan is blocked' do
+      answers[[:post, '/releases/plan']] = [200, planned(change('same'))]
+      expect(rmt('plan')).to eq(0)
+      answers[[:post, '/releases/plan']] = [200, planned(blocked: true, refusals: ['rates: version 2 was published by hand'])]
+      expect(rmt('plan', '--overwrite', '--no-break-dependents')).to eq(2)
+
+      expect(connection.requests).to eq([[:post, '/releases/plan', released],
+                                         [:post, '/releases/plan', {overwrite: true, break_dependents: false, **released}]])
+    end
+
+    it 'takes the blueprints of another folder, and sends nothing when it holds none' do
+      expect(rmt('plan', '--in', 'elsewhere')).to eq(2)
+      expect(json).to eq('problems' => ['there are no blueprints in elsewhere; one is elsewhere/NAME/v1.yml'])
+      expect(connection.requests).to eq([])
+    end
+
+    it 'says in text what differs, what comes of it, and what to look at twice' do
+      answers[[:post, '/releases/plan']] = [200, planned(
+        change('same', 'hire', version: 3),
+        change('new', 'hire', version: 4, effective_from: '2026-12-30', replaces: 3, notes: ['look here'],
+                              written: [{at: 'a.b', was: '60', now: '66'}, {at: 'a.c', now: ['x']}, {at: 'a.d', was: 1}],
+                              answers: {tried: 9, differing: 4, examples: [{facts: {u: '1'}, was: {t: '60'}, now: {t: '66'}}]},
+                              callers: ['hire needs units'], **judged),
+        change('new', **judged(passed: 0)), change('retire', 'fee', version: 2), change('restore', 'tax', version: 5, **judged),
+        change('examples', 'levy', **judged(passed: 2)), change('live', 'toll'), change('same', 'duty', notes: ['it is retired on the site']),
+        breaks: [{name: 'quote', on: '2027-07-01', problem: 'this would break quote on 2027-07-01: 1 of its 1 cases would fail', failures: failing}]
+      )]
+
+      expect(rmt('plan', '--text')).to eq(0)
+      expect(out.string).to eq(<<~TEXT)
+        + hire v4 is new from 2026-12-30, in place of v3
+            a.b: 60 is now 66
+            a.c: added ["x"]
+            a.d: removed
+            answers differently on 4 of the 9 sets of facts it was tried on, such as
+              with {"u":"1"}: {"t":"60"} is now {"t":"66"}
+            1 of 1 example passes
+            ! callers: hire needs units
+            ! look here
+        + rates v1 is new
+            it has no examples
+        - fee v2 is not in the code, so it is retired
+        + tax v5 is back in the code, so it is brought back
+            1 of 1 example passes
+        ~ levy v1 has other examples
+            2 of 2 examples pass
+        ~ toll v1 runs again, in place of the one made live by hand
+        = duty v1 is the same
+            ! it is retired on the site
+
+        ! this would break quote on 2027-07-01: 1 of its 1 cases would fail
+          ✗ two units
+              total: expected 6, got 5
+
+        ✓ 2 new, 1 with other examples, 1 to retire, 1 to bring back, 1 to make live
+      TEXT
+    end
+
+    it 'says in text why it cannot be applied' do
+      edited = change('edited', written: [{at: 'a.b', was: '60', now: '66'}])
+      answers[[:post, '/releases']] = [422, planned(edited, blocked: true, refusals: ['rates v1: it is published'])]
+
+      expect(rmt('apply', '--text', '--revision', 'a1b2c3d')).to eq(2)
+      expect(out.string).to eq("~ rates v1 is not what was published\n    a.b: 60 is now 66\n\n✗ Cannot be applied\n  • rates v1: it is published\n")
+    end
+
+    it 'publishes them under the revision named, and says what it did' do
+      changes = [change('new'), change('new', version: 2), change('retire', 'fee', version: 4), change('restore', 'tax')]
+      published = [{name: 'rates', version: 1, effective_from: nil}, {name: 'rates', version: 2, effective_from: '2027-07-01'}]
+      answers[[:post, '/releases']] = [201, planned(*changes, published:)]
+
+      expect(rmt('apply', '--text', '--revision', 'a1b2c3d')).to eq(0)
+      expect(connection.requests).to eq([[:post, '/releases', {revision: 'a1b2c3d', **released}]])
+      expect(out.string).to eq("✓ Published rates v1\n✓ Published rates v2 from 2027-07-01\n✓ Retired fee v4\n✓ Brought back tax v1\n")
+    end
+
+    it 'publishes them under the commit checked out, marked when there are edits it does not have' do
+      answers[[:post, '/releases']] = [201, planned(change('same'), published: [])]
+      system('git init -q . && git add -A && git -c user.name=a -c user.email=a@example.com commit -qm first', exception: true)
+      commit = `git rev-parse --short HEAD`.strip
+      rmt('apply', '--text')
+      File.write('config/blueprints/rates/v2-2027-07-01.yml', 'edited')
+      rmt('apply', '--text')
+
+      expect(connection.requests.map { |*, body| body[:revision] }).to eq([commit, "#{commit}-dirty"])
+      expect(out.string.lines.last).to eq("✓ Nothing to publish: the service has what the code has\n")
+    end
+
+    it 'exits 1 when the workspace changed meanwhile or the request is refused' do
+      answers[[:post, '/releases']] = [409, {'error' => 'the workspace changed'}]
+      expect(rmt('apply')).to eq(1)
+      answers[[:post, '/releases']] = [422, {'problems' => ['revision should say which'], 'refused' => 'request'}]
+      expect(rmt('apply')).to eq(1)
     end
   end
 
