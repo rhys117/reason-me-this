@@ -49,6 +49,38 @@ RSpec.describe ReasonMeThis::CLI do
     end
   end
 
+  describe 'fmt' do
+    def written = "calculations:\n  total:\n    steps: []\n"
+
+    it 'writes each file as the service lays it out, and names those it changed' do
+      answers[[:post, '/format']] = [200, {'problems' => [], 'yaml' => written}]
+
+      expect(rmt('fmt', 'total.yml')).to eq(0)
+      expect(connection.requests).to eq([[:post, '/format', {yaml: blueprint}]])
+      expect([json, File.read('total.yml')]).to eq([{'laid_out' => ['total.yml']}, written])
+    end
+
+    it 'only says which are not laid out with --check, and exits 2' do
+      answers[[:post, '/format']] = [200, {'problems' => [], 'yaml' => written}]
+
+      expect(rmt('fmt', 'total.yml', '--check', '--text')).to eq(2)
+      expect([out.string, File.read('total.yml')]).to eq(["✗ Not laid out: total.yml\n", blueprint])
+    end
+
+    it 'changes nothing when the service cannot read one, and names the file' do
+      problem = 'The blueprint is not valid YAML on line 2'
+      answers[[:post, '/format']] = [200, {'problems' => [problem], 'details' => [{'problem' => problem, 'line' => 2}]}]
+
+      expect(rmt('fmt', 'total.yml')).to eq(2)
+      expect([json['details'], File.read('total.yml')]).to eq([[{'problem' => problem, 'line' => 2, 'source' => 'total.yml'}], blueprint])
+    end
+
+    it 'says that a Ruby file is not one it lays out' do
+      expect(rmt('fmt', 'total.rb')).to eq(2)
+      expect(json).to eq('problems' => ['total.rb is Ruby; fmt lays out YAML'])
+    end
+  end
+
   describe 'test' do
     it 'sends the blueprint and its cases and exits 3 when a case fails' do
       answers[[:post, '/check']] = [200, {'problems' => [], 'passed' => 0, 'failed' => 1,
@@ -311,13 +343,13 @@ RSpec.describe ReasonMeThis::CLI do
     end
 
     it 'exits 2 with the problem when a Ruby file does not run, does not end with a blueprint, or a file cannot be written as Ruby' do
-      File.write('broken.rb', 'ReasonMeThis::Blueprint.define { calculation(:total) { formulae :total, 1 } }')
+      File.write('broken.rb', "ReasonMeThis::Blueprint.define do\n  calculation(:total) do\n    sum :total, of: :rows\n  end\nend\n")
       File.write('other.rb', '1 + 1')
       File.write('odd.yml', "version: 2\ncalculations: {}\n")
       File.write('bad.yml', 'calculations: {')
 
       expect(%w[broken.rb other.rb].map { |file| rmt('check', file) } + %w[odd.yml bad.yml].map { |file| rmt('ruby', file) }).to eq([2, 2, 2, 2])
-      expect(out.string).to include("broken.rb could not be run: NoMethodError: undefined method 'formulae'",
+      expect(out.string).to include('broken.rb could not be run: ArgumentError: wrong number of arguments (given 1, expected 2; required keyword: of) (line 3)',
                                     'other.rb should end with the blueprint it builds, a ReasonMeThis::Blueprint, not 2',
                                     'a blueprint has version, which cannot be written in Ruby', 'The blueprint is not valid YAML')
       expect(connection.requests).to eq([])

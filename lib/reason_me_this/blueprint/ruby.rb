@@ -67,8 +67,8 @@ module ReasonMeThis
       end
 
       def write(name)
-        unknown(@document, %w[imports tables calculations], 'a blueprint')
-        parts = [imports, *tables, *@document.fetch('calculations', {}).map { |named, calculation| calculation(named, calculation) }].compact
+        unknown(@document, %w[description imports tables functions calculations], 'a blueprint')
+        parts = [description(@document), imports, *tables, *functions, *calculations].compact
         constant = name.to_s.upcase.gsub(/[^A-Z0-9]+/, '_').sub(/\A(?=\d|\z)/, 'BLUEPRINT_')
         "# typed: strict\n\n#{constant} = ReasonMeThis::Blueprint.define do\n#{indent(parts.join("\n\n"))}\nend #: ReasonMeThis::Blueprint\n"
       end
@@ -81,20 +81,47 @@ module ReasonMeThis
       end
 
       def tables
-        @document.fetch('tables', {}).map do |name, rows|
-          "table #{symbol(name)}, [\n#{indent(rows.map { |row| "#{literal(row)}," }.join("\n"))}\n]"
+        @document.fetch('tables', {}).map do |name, table|
+          next "table #{symbol(name)}, #{rows(table)}" if table.is_a?(Array)
+
+          unknown(table, %w[columns rows], "table #{name}")
+          "table #{symbol(name)}, columns: #{symbols(table['columns'])}, rows: #{rows(table['rows'])}"
         end
       end
 
+      def rows(rows) = "[\n#{indent(rows.map { |row| "#{literal(row)}," }.join("\n"))}\n]"
+
+      def functions
+        @document.fetch('functions', {}).map do |name, function|
+          unknown(function, %w[description takes formula], "function #{name}")
+          keys = {takes: symbols(function['takes']), description: function['description'] && literal(function['description'])}.compact
+          "function #{arguments([symbol(name), literal(function['formula'].to_s)], keys)}"
+        end
+      end
+
+      def description(held) = ("description #{literal(held['description'])}" if held['description'])
+
+      def calculations = @document.fetch('calculations', {}).map { |name, calculation| calculation(name, calculation) }
+
       def calculation(name, calculation)
-        unknown(calculation, %w[inputs steps outputs events], "calculation #{name}")
+        unknown(calculation, %w[description inputs requires steps outputs ensures events], "calculation #{name}")
         inputs = calculation['inputs'] || {}
         parts = [
+          description(calculation),
           ("inputs do\n#{indent(fields(inputs))}\nend" if inputs.any?),
+          contracts(calculation, 'requires'),
           calculation.fetch('steps', []).map { |step| step(step) }.join("\n"),
-          [*outputs(calculation['outputs'] || []), *calculation.fetch('events', []).map { |event| event(event) }].join("\n")
+          [*outputs(calculation['outputs'] || []), *calculation.fetch('events', []).map { |event| event(event) }].join("\n"),
+          contracts(calculation, 'ensures')
         ]
         "calculation #{symbol(name)} do\n#{indent(parts.compact.reject(&:empty?).join("\n\n"))}\nend"
+      end
+
+      def contracts(calculation, kind)
+        calculation.fetch(kind, []).map do |contract|
+          unknown(contract, %w[that say], kind)
+          "#{kind} #{arguments([literal(contract['that'].to_s)], contract.slice('say').transform_values { |said| literal(said) })}"
+        end.join("\n")
       end
 
       def fields(fields) = fields.map { |name, field| field(name, field) }.join("\n")

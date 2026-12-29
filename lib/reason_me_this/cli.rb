@@ -18,6 +18,7 @@ module ReasonMeThis
         guide                                   print the guide to building a blueprint
         describe                                list step types with examples and the functions formulas can call
         check BLUEPRINT                         list problems with a blueprint file
+        fmt BLUEPRINT... [--check]              write blueprint files the one way they are laid out, or say which are not
         test BLUEPRINT [CASES]                  run each case's facts and compare the expected outputs
         run BLUEPRINT [--facts FILE] [--calculation NAME] [--trace]
                                                 run a blueprint file; facts come from FILE or standard input
@@ -51,7 +52,7 @@ module ReasonMeThis
         --text                                  answer in text (the default at a terminal)
 
       Exit codes: 0 success, 1 a run failed or the service has no such definition or version (404, 410),
-      2 the blueprint has problems, 3 a case failed, 64 usage, 69 the service could not be reached,
+      2 the blueprint has problems or is not laid out, 3 a case failed, 64 usage, 69 the service could not be reached,
       77 the service refused the key
     TEXT
 
@@ -71,7 +72,8 @@ module ReasonMeThis
       3. Write worked examples first, in a cases file, from figures in the source where it gives them. Work out
          others by hand and say so in the case name.
       4. Write the blueprint.
-      5. Run `rmt check BLUEPRINT` until it prints no problems.
+      5. Run `rmt check BLUEPRINT` until it prints no problems, then `rmt fmt BLUEPRINT` to write it the way every
+         blueprint is laid out.
       6. Run `rmt test BLUEPRINT CASES` until every case passes. Change the blueprint, not the cases,
          unless a case was worked out wrongly.
       7. Run `rmt run BLUEPRINT --facts FACTS.json` for new facts. Add `--trace` to see how every step
@@ -125,7 +127,7 @@ module ReasonMeThis
     def dispatch(command, argv)
       case command
       when 'guide', 'describe', 'list' then send(command)
-      when 'check', 'test', 'run', 'schema', 'push', 'publish', 'pull', 'ruby' then argv.first ? send(command, argv) : usage
+      when 'check', 'fmt', 'test', 'run', 'schema', 'push', 'publish', 'pull', 'ruby' then argv.first ? send(command, argv) : usage
       else usage
       end
     end
@@ -151,6 +153,46 @@ module ReasonMeThis
         answered(:problems, answer.slice('problems', 'details', 'warnings', 'imports'), answer['problems'].any? ? 2 : 0)
       end
     end
+
+    def fmt(argv)
+      return check_layout(argv - ['--check']) if argv.include?('--check')
+
+      laid_out(argv) do |changed|
+        changed.each { |path, written| File.write(path, written) }
+        answered(:laid_out, {'laid_out' => changed.keys}, 0)
+      end
+    end
+
+    def check_layout(paths)
+      return usage if paths.empty?
+
+      laid_out(paths) { |changed| answered(:laid_out, {'not_laid_out' => changed.keys}, changed.empty? ? 0 : 2) }
+    end
+
+    # Yields what each file that is not laid out would be, once the service has read every one of them.
+    def laid_out(paths)
+      changed = {}
+      paths.each do |path|
+        failed = layout(path) { |written| changed[path] = written unless written == File.read(path) }
+        return failed if failed
+      end
+      yield(changed)
+    end
+
+    # The exit code when the service cannot lay the file out, or nil.
+    def layout(path)
+      raise Unreadable.new("#{path} is Ruby; fmt lays out YAML") if path.end_with?('.rb')
+
+      on_service(:post, '/format', {yaml: File.read(path)}) do |status, answer|
+        next answered(:refusal, answer, 1) unless status == 200
+        next answered(:problems, unread(path, answer), 2) if answer['problems'].any?
+
+        yield(answer['yaml'])
+        nil
+      end
+    end
+
+    def unread(path, answer) = {'problems' => answer['problems'], 'details' => Array(answer['details']).map { |detail| {**detail, 'source' => path} }}
 
     def test(argv)
       cases = cases(*argv.first(2)) or return usage
@@ -273,12 +315,17 @@ module ReasonMeThis
 
     # A Ruby file is run for the blueprint it ends with.
     def built(path)
-      built = Module.new.module_eval(File.read(path), path)
+      built = evaluated(path)
       return built if built.is_a?(Blueprint)
 
       raise Unreadable.new("#{path} should end with the blueprint it builds, a ReasonMeThis::Blueprint, not #{built.inspect}")
+    end
+
+    def evaluated(path)
+      Module.new.module_eval(File.read(path), path)
     rescue ScriptError, StandardError => e
-      raise e.is_a?(Unreadable) ? e : Unreadable.new("#{path} could not be run: #{e.class}: #{e.message}")
+      line = e.backtrace_locations&.find { |location| location.path == path }&.lineno
+      raise Unreadable.new("#{path} could not be run: #{e.class}: #{e.message}#{" (line #{line})" if line}")
     end
 
     def write_new(files)

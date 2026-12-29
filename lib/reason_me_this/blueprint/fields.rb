@@ -2,7 +2,7 @@
 
 module ReasonMeThis
   class Blueprint
-    # The inputs of a calculation, or the fields of each row of a list. A field of a row takes no default.
+    # The inputs of a calculation, or the fields of each row of a list. A row that leaves out a field with a default is given it.
     class Fields
       #: -> void
       def initialize

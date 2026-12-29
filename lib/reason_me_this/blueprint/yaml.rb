@@ -27,10 +27,19 @@ module ReasonMeThis
       def self.write(document)
         tree = create
         tree << document
-        tree.tree.yaml.delete_prefix("---\n")
+        tree.tree.yaml(nil, line_width: -1).delete_prefix("---\n")
       end
 
       def register(_target, node) = node
+
+      # A list of words, or a row of a table, on one line.
+      def visit_Array(list) # rubocop:disable Naming/MethodName
+        return super if list.empty? || list.any? { |held| held.is_a?(Hash) || held.is_a?(Array) }
+
+        @emitter.start_sequence(nil, nil, true, Psych::Nodes::Sequence::FLOW)
+        list.each { |held| accept(held) }
+        @emitter.end_sequence
+      end
 
       def visit_BigDecimal(decimal) # rubocop:disable Naming/MethodName
         @emitter.scalar(decimal.to_s('F'), nil, nil, true, false, Psych::Nodes::Scalar::PLAIN)
