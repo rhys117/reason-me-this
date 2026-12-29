@@ -5,6 +5,8 @@ require 'reason_me_this/errors'
 require 'reason_me_this/explanation'
 require 'reason_me_this/webhook'
 require 'reason_me_this/connection'
+require 'reason_me_this/blueprint'
+require 'reason_me_this/engines'
 require 'reason_me_this/configuration'
 require 'reason_me_this/saving'
 require 'reason_me_this/recipe'
@@ -15,7 +17,7 @@ module ReasonMeThis
   class << self
     extend Forwardable
 
-    def_delegators :default, :run, :explain, :schema, :push, :publish, :definitions, :definition
+    def_delegators :default, :run, :explain, :schema, :prove, :push, :publish, :definitions, :definition
 
     def configure
       yield configuration
@@ -24,7 +26,7 @@ module ReasonMeThis
 
     def configuration = @configuration ||= Configuration.new
 
-    def default = @default ||= Client.new(**configuration.to_h.compact)
+    def default = @default ||= Client.new(**configuration.to_h.compact, on_fallback: configuration.fallback)
   end
 
   class Client
@@ -32,26 +34,38 @@ module ReasonMeThis
     # asked for (Day::Invalid in its API).
     REQUEST_PROBLEM = /\A(?:(?:on|effective_from) should be a date written YYYY-MM-DD, not |give version or on, not both\z)/
 
-    def initialize(url: nil, api_key: nil, connection: Connection.new(url, api_key))
-      @connection = connection
+    # With engine, blueprints run in this process from the blueprints folder, and nothing is sent to a service.
+    def initialize(url: nil, api_key: nil, engine: nil, blueprints: nil, connection: nil, native_loop: nil, on_fallback: nil)
+      raise Error.new('give a url or an engine, not both') if url && engine
+
+      @connection = connection || (engine ? Engines.connection(engine, blueprints:, native_loop:, on_fallback:) : Connection.new(url, api_key))
     end
 
-    def run(name, facts, calculation: nil, version: nil, on: nil, trace: false) # rubocop:disable Metrics/ParameterLists
+    def run(name, facts, calculation: nil, version: nil, on: nil, trace: false)
       name, version = pinned(name, version)
       answer = request(:post, at(name, :run), {facts:, calculation:, version:, on:, trace: (true if trace)}.compact)
       return Answer.new(answer) unless trace
 
       Explanation.new(outputs: Answer.new(answer[:outputs]), steps: answer[:steps], version: answer[:version],
-                      events: Array(answer[:events]).map { |event| Event.read(event) })
+                      events: Array(answer[:events]).map { |event| Event.read(event) }, imports: answer.fetch(:imports, {}))
     end
 
     def explain(name, facts, calculation: nil, version: nil, on: nil) = run(name, facts, calculation:, version:, on:, trace: true)
 
+    # Checks a blueprint written in Ruby and runs the examples it gives, saving nothing.
+    def prove(blueprint)
+      report = request(:post, '/check', {yaml: blueprint.yaml, cases: blueprint.cases_yaml})
+      raise Rejected.new(report) if report[:problems].any? || report[:failed].to_i.positive?
+
+      report
+    end
+
     def push(name, yaml:, cases: '') = request(:put, at(name), {yaml:, cases:}, invalid: Rejected)
 
-    # live: false leaves the version that is live now live, so the new one waits.
-    def publish(name, effective_from: nil, live: nil)
-      body = {effective_from:, live:}.compact
+    # live: false leaves the version that is live now live, so the new one waits. break_dependents: false
+    # refuses when a definition that imports this one would stop passing; otherwise the answer's dependents say how each does.
+    def publish(name, effective_from: nil, live: nil, break_dependents: nil)
+      body = {effective_from:, live:, break_dependents:}.compact
       request(:post, at(name, :publish), (body unless body.empty?), invalid: Rejected)
     end
 

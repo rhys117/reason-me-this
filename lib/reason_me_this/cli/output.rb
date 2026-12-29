@@ -54,10 +54,30 @@ module ReasonMeThis
         def carried(data) = data.map { |name, value| "#{name} #{value}" }.join(', ')
 
         def problems(answer)
-          listed = answer[:problems]
-          return pass('No problems') if listed.empty?
+          listed = answer[:details] || answer[:problems].map { |problem| {problem:} }
+          heading = if listed.empty?
+                      pass('No problems')
+                    else
+                      fail("#{listed.size} #{listed.size == 1 ? 'problem' : 'problems'}")
+                    end
+          [heading, *listed.map { |found| "  • #{found[:problem]}#{place(found)}" }, *broken(answer), *warnings(answer)].join("\n")
+        end
 
-          [fail("#{listed.size} #{listed.size == 1 ? 'problem' : 'problems'}"), *listed.map { |problem| "  • #{problem}" }].join("\n")
+        def warnings(answer) = Array(answer[:warnings]).map { |found| "  ! #{found[:problem]}#{place(found)}" }
+
+        def place(found)
+          where = [("line #{found[:line]}" if found[:line]), found[:source]].compact
+          dim(" (#{where.join(' of ')})") if where.any?
+        end
+
+        # What is wrong with each definition that does not pass with a new version of one it imports.
+        def broken(answer)
+          Array(answer[:dependents]).flat_map do |dependent|
+            wrong = [*dependent[:problems].map { |problem| "  • #{problem}" }, *dependent[:failures].flat_map { |result| failed_case(result).drop(1) }]
+            next [] if wrong.empty?
+
+            ['', bold("#{dependent[:name]} v#{dependent[:version]} does not pass with the new version"), *wrong]
+          end
         end
 
         def error(answer) = fail(answer[:error])
@@ -71,9 +91,12 @@ module ReasonMeThis
         def cases(answer)
           passed, failed = answer.values_at(:passed, :failed).map(&:to_i)
           failing = answer[:cases].reject { |result| result[:passed] }
-          return pass("#{passed} #{passed == 1 ? 'case' : 'cases'} passed") if failing.empty?
-
-          [fail("#{failed} of #{passed + failed} cases failed"), *failing.flat_map { |result| failed_case(result) }].join("\n")
+          heading = if failing.empty?
+                      pass("#{passed} #{passed == 1 ? 'case' : 'cases'} passed")
+                    else
+                      fail("#{failed} of #{passed + failed} cases failed")
+                    end
+          [heading, *failing.flat_map { |result| failed_case(result) }, *warnings(answer)].join("\n")
         end
 
         def failed_case(result)
@@ -88,7 +111,7 @@ module ReasonMeThis
         def published(answer, name:)
           waiting = answer.key?(:live_version) && answer[:live_version] != answer[:version]
           live = answer[:live_version] ? "v#{answer[:live_version]} is live" : 'none is live'
-          pass("Published #{name} v#{answer[:version]}#{", in effect from #{answer[:effective_from]}; #{live}" if waiting}")
+          [pass("Published #{name} v#{answer[:version]}#{", in effect from #{answer[:effective_from]}; #{live}" if waiting}"), *broken(answer)].join("\n")
         end
 
         def definitions(answer)
@@ -101,6 +124,12 @@ module ReasonMeThis
         def created(answer) = answer[:created].map { |path| "Wrote #{path}" }.join("\n")
 
         def skills(answer) = answer[:skills].map { |skill| "#{bold(skill[:name])}\n  #{skill[:description]}" }.join("\n")
+
+        def laid_out(answer)
+          return fail("Not laid out: #{answer[:not_laid_out].join(', ')}") if answer[:not_laid_out]&.any?
+
+          answer.fetch(:laid_out, []).any? ? answer[:laid_out].map { |path| "Laid out #{path}" }.join("\n") : pass('Nothing to change')
+        end
 
         def describe(answer)
           types = answer[:steps].map { |name, type| "  #{name.to_s.ljust(10)} #{type[:purpose]}" }

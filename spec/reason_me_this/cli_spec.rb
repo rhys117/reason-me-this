@@ -37,6 +37,48 @@ RSpec.describe ReasonMeThis::CLI do
       expect(rmt('check', 'total.yml')).to eq(2)
       expect(json['problems']).to eq(['total: step total uses y'])
     end
+
+    it 'says in text which line each problem and likely mistake is on, and in which import' do
+      details = [{'problem' => 'total: step total uses y', 'code' => 'unknown_name', 'line' => 4}]
+      warnings = [{'problem' => 'table fees is never used', 'code' => 'unused', 'line' => 9, 'source' => 'rates@3'}]
+      answers[[:post, '/check']] = [200, {'problems' => ['total: step total uses y'], 'details' => details, 'warnings' => warnings}]
+
+      rmt('check', 'total.yml', '--text')
+
+      expect(out.string).to eq("✗ 1 problem\n  • total: step total uses y (line 4)\n  ! table fees is never used (line 9 of rates@3)\n")
+    end
+  end
+
+  describe 'fmt' do
+    def written = "calculations:\n  total:\n    steps: []\n"
+
+    it 'writes each file as the service lays it out, and names those it changed' do
+      answers[[:post, '/format']] = [200, {'problems' => [], 'yaml' => written}]
+
+      expect(rmt('fmt', 'total.yml')).to eq(0)
+      expect(connection.requests).to eq([[:post, '/format', {yaml: blueprint}]])
+      expect([json, File.read('total.yml')]).to eq([{'laid_out' => ['total.yml']}, written])
+    end
+
+    it 'only says which are not laid out with --check, and exits 2' do
+      answers[[:post, '/format']] = [200, {'problems' => [], 'yaml' => written}]
+
+      expect(rmt('fmt', 'total.yml', '--check', '--text')).to eq(2)
+      expect([out.string, File.read('total.yml')]).to eq(["✗ Not laid out: total.yml\n", blueprint])
+    end
+
+    it 'changes nothing when the service cannot read one, and names the file' do
+      problem = 'The blueprint is not valid YAML on line 2'
+      answers[[:post, '/format']] = [200, {'problems' => [problem], 'details' => [{'problem' => problem, 'line' => 2}]}]
+
+      expect(rmt('fmt', 'total.yml')).to eq(2)
+      expect([json['details'], File.read('total.yml')]).to eq([[{'problem' => problem, 'line' => 2, 'source' => 'total.yml'}], blueprint])
+    end
+
+    it 'says that a Ruby file is not one it lays out' do
+      expect(rmt('fmt', 'total.rb')).to eq(2)
+      expect(json).to eq('problems' => ['total.rb is Ruby; fmt lays out YAML'])
+    end
   end
 
   describe 'test' do
@@ -176,6 +218,40 @@ RSpec.describe ReasonMeThis::CLI do
       expect(out.string).to eq("✓ Published total v4\n")
     end
 
+    it 'says what is wrong with each definition that imports it and does not pass with the new version' do
+      failure = {'name' => 'two at 3', 'passed' => false, 'differences' => [{'output' => 'total', 'expected' => '6', 'actual' => '10'}]}
+      answers[[:post, '/definitions/rates/publish']] = [201, {'version' => 2, 'effective_from' => '2026-12-28', 'live_version' => 2, 'dependents' => [
+        {'name' => 'cards', 'version' => 3, 'problems' => [], 'passed' => 1, 'failed' => 0, 'failures' => []},
+        {'name' => 'invoice', 'version' => 2, 'problems' => ['step priced runs rate, which is not a calculation'], 'passed' => 0, 'failed' => 0,
+         'failures' => []},
+        {'name' => 'quote', 'version' => 1, 'problems' => [], 'passed' => 0, 'failed' => 1, 'failures' => [failure]}
+      ]}]
+
+      expect(rmt('publish', 'rates', '--text')).to eq(0)
+      expect(out.string).to eq(<<~TEXT)
+        ✓ Published rates v2
+
+        invoice v2 does not pass with the new version
+          • step priced runs rate, which is not a calculation
+
+        quote v1 does not pass with the new version
+          ✗ two at 3
+              total: expected 6, got 10
+      TEXT
+    end
+
+    it 'exits 2 when told to refuse and publishing would break a definition that imports it, with the cases that would fail' do
+      failure = {'name' => 'two at 3', 'passed' => false, 'differences' => [{'output' => 'total', 'expected' => '6', 'actual' => '10'}]}
+      answers[[:post, '/definitions/rates/publish']] = [422, {
+        'problems' => ['this would break quote version 1, which imports rates: 1 of its 1 cases would fail'], 'refused' => 'dependents',
+        'dependents' => [{'name' => 'quote', 'version' => 1, 'problems' => [], 'passed' => 0, 'failed' => 1, 'failures' => [failure]}]
+      }]
+
+      expect(rmt('publish', 'rates', '--no-break-dependents', '--text')).to eq(2)
+      expect(connection.requests.last.last).to eq(break_dependents: false)
+      expect(out.string).to include('this would break quote version 1', "\nquote v1 does not pass with the new version\n  ✗ two at 3\n")
+    end
+
     it 'exits 2 when the day to publish from is not a date' do
       answers[[:post, '/definitions/total/publish']] = [422, {'problems' => ['effective_from should be a date written YYYY-MM-DD, not "monday"']}]
 
@@ -195,6 +271,88 @@ RSpec.describe ReasonMeThis::CLI do
       expect(rmt('pull', 'total', '--dir', 'pulled')).to eq(0)
       expect(File.read('pulled/total/blueprint.yml')).to eq(blueprint)
       expect(rmt('pull', 'total', '--dir', 'pulled')).to eq(1)
+    end
+  end
+
+  describe 'blueprints in Ruby' do
+    def ruby
+      <<~RUBY
+        # typed: strict
+
+        TOTAL = ReasonMeThis::Blueprint.define do
+          calculation :total do
+            inputs do
+              number :units
+            end
+
+            formula :total, 'units * 3'
+
+            outputs :total
+          end
+        end #: ReasonMeThis::Blueprint
+      RUBY
+    end
+
+    def sent = ReasonMeThis::Blueprint::Yaml.read(connection.requests.last.last[:yaml])
+
+    it 'writes a blueprint file as Ruby beside it, and will not overwrite it' do
+      expect(rmt('ruby', 'total.yml')).to eq(0)
+      expect(File.read('total.rb')).to eq(ruby)
+      expect(json).to eq('created' => ['total.rb'])
+      expect(rmt('ruby', 'total.yml')).to eq(1)
+    end
+
+    it 'pulls a definition as Ruby' do
+      answers[[:get, '/definitions/total']] = [200, {'yaml' => blueprint, 'cases' => ''}]
+
+      expect(rmt('pull', 'total', '--ruby')).to eq(0)
+      expect(File.read('total/blueprint.rb')).to eq(ruby)
+      expect(File.exist?('total/blueprint.yml')).to be(false)
+    end
+
+    it 'checks, tests, runs and pushes a Ruby file as the YAML it builds' do
+      File.write('total.rb', ruby)
+      answers[[:post, '/check']] = [200, {'problems' => [], 'passed' => 1, 'failed' => 0, 'cases' => []}]
+      answers[[:post, '/try']] = [200, {'total' => 6}]
+      answers[[:put, '/definitions/total']] = [200, {'problems' => [], 'passed' => 1, 'failed' => 0, 'cases' => []}]
+
+      codes = [rmt('check', 'total.rb'), rmt('test', 'total.rb', 'cases.yml'), rmt('run', 'total.rb', input: '{"units": 2}'),
+               rmt('push', 'total', 'total.rb', 'cases.yml')]
+
+      expect(codes).to eq([0, 0, 0, 0])
+      expect(connection.requests.map { |_method, path, _body| path }).to eq(['/check', '/check', '/try', '/definitions/total'])
+      expect(connection.requests.map { |*, body| ReasonMeThis::Blueprint::Yaml.read(body[:yaml]) }.uniq).to eq([sent])
+      expect(sent).to eq(ReasonMeThis::Blueprint::Yaml.read(blueprint))
+    end
+
+    it 'tests and pushes a Ruby file with the examples it gives, unless a cases file is named' do
+      File.write('total.rb', ruby.sub("    outputs :total\n", "    outputs :total\n    example 'three units', facts: {units: 3}, expect: {total: 9}\n"))
+      answers[[:post, '/check']] = answers[[:put, '/definitions/total']] = [200, {'problems' => [], 'passed' => 1, 'failed' => 0, 'cases' => []}]
+      examples = "- name: three units\n  facts:\n    units: 3\n  expect:\n    total: 9\n"
+
+      codes = [rmt('test', 'total.rb'), rmt('push', 'total', 'total.rb'), rmt('test', 'total.rb', 'cases.yml')]
+
+      expect(codes).to eq([0, 0, 0])
+      expect(connection.requests.map { |*, body| body[:cases] }).to eq([examples, examples, File.read('cases.yml')])
+      expect(sent).to eq(ReasonMeThis::Blueprint::Yaml.read(blueprint))
+    end
+
+    it 'exits 64 when a YAML file is tested with no cases file' do
+      expect(rmt('test', 'total.yml')).to eq(64)
+      expect(connection.requests).to eq([])
+    end
+
+    it 'exits 2 with the problem when a Ruby file does not run, does not end with a blueprint, or a file cannot be written as Ruby' do
+      File.write('broken.rb', "ReasonMeThis::Blueprint.define do\n  calculation(:total) do\n    sum :total, of: :rows\n  end\nend\n")
+      File.write('other.rb', '1 + 1')
+      File.write('odd.yml', "version: 2\ncalculations: {}\n")
+      File.write('bad.yml', 'calculations: {')
+
+      expect(%w[broken.rb other.rb].map { |file| rmt('check', file) } + %w[odd.yml bad.yml].map { |file| rmt('ruby', file) }).to eq([2, 2, 2, 2])
+      expect(out.string).to include('broken.rb could not be run: ArgumentError: wrong number of arguments (given 1, expected 2; required keyword: of) (line 3)',
+                                    'other.rb should end with the blueprint it builds, a ReasonMeThis::Blueprint, not 2',
+                                    'a blueprint has version, which cannot be written in Ruby', 'The blueprint is not valid YAML')
+      expect(connection.requests).to eq([])
     end
   end
 

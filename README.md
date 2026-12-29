@@ -3,7 +3,8 @@
 The Ruby client for [Reason Me This](https://reason-me-this.com). It runs, explains, pushes and publishes definitions over HTTP
 and keeps every number exact on the way out and on the way back.
 
-It only speaks HTTP: it needs nothing beyond Ruby's standard library and does not load the engine.
+It speaks HTTP and needs nothing beyond Ruby's standard library. With a licensed engine installed it can
+instead run blueprints in your own process, with no service: see [Without the service](#without-the-service).
 
 ## Install
 
@@ -20,6 +21,7 @@ JSON when its output is not a terminal, so an agent can loop on it, and in text 
 export RMT_API_KEY=...                       # from https://reason-me-this.com/app/api_keys
 rmt guide                                    # how to build a blueprint
 rmt check bill.yml                           # exit 2 while it has problems
+rmt fmt bill.yml                             # write it the one way blueprints are laid out; --check only says
 rmt test bill.yml cases.yml                  # exit 3 while a case fails
 rmt push bill bill.yml cases.yml && rmt publish bill
 rmt publish bill --effective-from 2027-01-01 --no-live
@@ -27,6 +29,10 @@ echo '{"plan": "flat_rate"}' | rmt run bill --trace
 echo '{"plan": "flat_rate"}' | rmt run bill --on 2026-07-01
 rmt schema bill --calculation bill           # JSON Schemas of its facts and outputs
 rmt run electricity_bill --facts facts.json  # a shipped blueprint, by name
+rmt ruby bill.yml                            # write bill.rb, the same blueprint in Ruby
+rmt pull bill --ruby                         # bill/blueprint.rb in place of blueprint.yml
+rmt check bill.rb && rmt push bill bill.rb   # a .rb file is run and sent as the YAML it builds
+rmt test bill.rb                             # with the examples it gives as its cases
 ```
 
 `rmt skills install` writes the service's skills into `.claude/skills` (or `--dir DIR`), so an agent such
@@ -34,12 +40,13 @@ as Claude Code learns to build apps and pages on the service locally: each skill
 files it uses, such as a page template. It needs no key, never replaces a file already there unless given
 `--force`, and refuses a skill whose files would land outside its own folder. `rmt skills` lists them.
 
-`check`, `test` and `run` on a file send its text to the service and save nothing. Exit codes: 0 success,
+`check`, `fmt`, `test` and `run` on a file send its text to the service and save nothing there. Exit codes: 0 success,
 1 a run failed or no such definition or version, 2 problems, 3 a case failed, 64 usage, 69 the service could
 not be reached, 77 the key was refused. `rmt help` lists every command. `RMT_API_URL` points it at another
 service. `rmt run` and `rmt schema` take the live version, `--version N` or `draft`, or `--on YYYY-MM-DD` for
 the version in effect that day. `rmt publish` takes `--effective-from YYYY-MM-DD` (today by default) and
-`--no-live`, which keeps the live version live so the new one waits. `rmt schema` prints JSON even at a
+`--no-live`, which keeps the live version live so the new one waits. It goes ahead even when a definition that imports
+this one would stop passing, and says how it fails; `--no-break-dependents` refuses instead. `rmt schema` prints JSON even at a
 terminal.
 
 ## Configure
@@ -124,8 +131,133 @@ ReasonMeThis.definition("bill")     # => {name: "bill", yaml: "...", cases: "...
 
 `publish` takes `effective_from:`, the day the new version takes effect (today by default), and `live: false`
 to leave the version that is live now live, so the new one waits until it is made live on the service.
+The service tests every definition that imports this one with the draft in place, and answers how each does
+under `dependents`. It publishes even when one would stop passing; `break_dependents: false` refuses with `Rejected`
+instead, whose `#report` lists them.
 It answers what the service does: the new version, the day it takes effect and the live version. It used
 to answer the version number alone; read that as `publish("bill")[:version]`.
+
+## Blueprints in Ruby
+
+A blueprint can be written in Ruby instead of YAML. `ReasonMeThis::Blueprint.define` builds the same
+document a blueprint file holds, so it is pushed, checked and run exactly as one is.
+
+```ruby
+ROOM_HIRE = ReasonMeThis::Blueprint.define do
+  table :rates, columns: [:period, :hourly], rows: [["daytime", 60], ["evening", 80]]
+  function :less, "ROUND(amount * (100 - percent) / 100, 2)", takes: [:amount, :percent]
+
+  calculation :hire do
+    inputs do
+      number :hours
+      string :period, default: "daytime", one_of: {table: :rates, column: :period}
+      boolean :member, default: false
+      list :extras, default: [] do
+        string :item
+        number :price, default: 0
+      end
+    end
+    requires "hours > 0", say: "a hire is longer than nothing"
+
+    lookup :hourly, table: :rates, where: {period: :period}, value: :hourly
+    formula :cost, "hours * hourly + SUM(PLUCK(extras, price))"
+    rules :discount, pick: :highest, otherwise: 0 do
+      rule :member, "member", value: 10
+      rule :long_hire, "hours >= 8", value: 15
+    end
+    formula :total, "less(cost, discount)"
+    formula(:deposit, "ROUND(total * 0.2, 2)").when("total > 200", else: 0)
+
+    outputs :total, :discount
+    output :deposit, type: :number
+    event :long_hire, "hours >= 8", data: [:total]
+    ensures "total <= cost"
+
+    example "a member for two hours", facts: {hours: 2, member: true}, expect: {total: 108, discount: 10}
+    example "no time at all", facts: {hours: 0}, refused: "longer than nothing"
+  end
+end
+
+ReasonMeThis.prove(ROOM_HIRE)                           # raises Rejected while it has problems or an example fails
+ReasonMeThis.push("room_hire", yaml: ROOM_HIRE.yaml, cases: ROOM_HIRE.cases_yaml)    # to the service
+File.write("config/blueprints/room_hire/blueprint.yml", ROOM_HIRE.yaml)    # or for a local engine
+ROOM_HIRE.to_h                                          # the document, with text keys
+```
+
+- Names are symbols, and formulas and conditions are text, or a plain number or true or false.
+- An input is written by its type: `number`, `string`, `date`, `time`, `boolean` or `list`, with `default:`,
+  `optional:` and, on a number or a string, `one_of:`. A block on a `list` gives the fields of each row,
+  and a field's `default:` goes to each row that leaves it out. `input :name, :type, key: value` writes an input of any
+  other type or with any other key.
+- A step is written by its type, name first: `formula`, `rules`, `lookup`, `decide`, `run`, `repeat`, `sum`,
+  `group`, `compare` and `slice`, each taking the keys the blueprint format gives it. What a `run` or `repeat` runs, a
+  `sum` adds up and a `compare` chooses between comes second, without its key:
+
+  ```ruby
+  run :priced, :session_price, over: :sessions, with: {member: "member"}
+  repeat :instalments, :instalment, times: 3, position: :number
+  sum :cost, :price, of: :priced
+  group :by_period, of: :priced, by: [:period], sum: [:price]
+  compare :discount, [:member_discount, :long_hire_discount], pick: :highest
+  decide :fee, table: :fees, given: {kilograms: :weight}, hit: :first, value: :fee
+  lookup :postage, table: :postage, value: :price, band: {by: :weight, up_to: :limit}
+  ```
+
+  A `band:` finds the row with the lowest edge the value is within. With `up_to:` a value on the edge is in that row, and
+  with `below:` it is in the next one.
+
+  `step :name, :type, spec` writes a step of any other type.
+- `.when(condition, else: formula)` on any step makes it conditional.
+- `requires "condition", say: "why"` refuses facts that do not meet it, in the words of `say`, and `ensures "condition"`
+  fails a run whose answer breaks it.
+- `table :rates, columns: [...], rows: [[...], ...]` names the columns once, with nil for a blank cell; `table :rates, [{...}, ...]`
+  names them on each row. `function :less, "formula", takes: [:amount, :percent]` names a formula for others to call.
+- `description "..."` says what a blueprint or a calculation is for.
+- `import "rates"` at the top imports a blueprint by name or path.
+- `example "name", facts: {...}, expect: {...}` in a calculation is a worked example of it: the outputs those
+  facts should give, any of them, and with `events:` the events they should set off. With `refused: "words"` in place of
+  `expect:`, the facts should be turned away for a reason with those words in it. With `on: Date.new(...)`
+  it runs on that day, so the blueprints it imports by name are the versions in force then; without it, the
+  ones in force today. `cases` is every example as the list a cases file holds, and `cases_yaml` is that file. They are no part of `to_h` or `yaml`.
+- `ReasonMeThis.prove(blueprint)` checks the blueprint and runs its examples without saving anything. It
+  answers the report, or raises `ReasonMeThis::Rejected` with it when the blueprint has problems or an
+  example fails, so a spec or a build step that calls it keeps an unproven blueprint out.
+- The YAML is written with decimals exact (`BigDecimal("0.1")` stays `0.1`), dates as dates and no aliases.
+  The first calculation is the default.
+- The service or the engine still does the checking: a formula that cannot be read or a name that does not
+  exist is a problem reported by `push`, or raised when a local engine runs it.
+
+### From YAML, and with rmt
+
+`rmt ruby bill.yml` writes `bill.rb` beside it, and `rmt pull bill --ruby` pulls a definition as
+`bill/blueprint.rb`. The Ruby builds the same document the YAML holds, with a method for each input and
+step; one that no method can say, such as a custom step, is written with `step` or `input`, so nothing is
+lost. Comments in the YAML are not carried over. In Ruby it is
+`ReasonMeThis::Blueprint::Ruby.write(ReasonMeThis::Blueprint::Yaml.read(yaml), "bill")`.
+
+Wherever `rmt` takes a blueprint file it takes a `.rb` one: `check`, `test`, `run` and `push` run the file
+and send the YAML of the `ReasonMeThis::Blueprint` it ends with. `rmt test bill.rb` and `rmt push bill bill.rb`
+send the examples the file gives as its cases; a cases file named after it is sent in their place.
+
+### With Sorbet
+
+Every method carries an RBS comment signature and every block binds `self`, so a blueprint type checks in
+a `# typed: strict` file with nothing added, once `tapioca gem reason_me_this` has written the gem's RBI
+and Sorbet runs with `--parser=prism --enable-experimental-rbs-comments`. Annotate the constant:
+
+```ruby
+# typed: strict
+
+ROOM_HIRE = ReasonMeThis::Blueprint.define do
+  calculation :hire do
+    inputs { nummber :hours }                 # Method `nummber` does not exist on `ReasonMeThis::Blueprint::Fields`
+    lookup :hourly, table: "rates"            # Expected `Symbol` but found `String("rates")` for argument `table`
+  end
+end #: ReasonMeThis::Blueprint
+```
+
+Sorbet checks the shape: the methods, their keys and the kinds of value they take. It does not read a
+formula or know which names exist; that stays with the service or the engine.
 
 ## Schema
 
@@ -155,7 +287,9 @@ Every error is a `ReasonMeThis::Error`, with a message in plain words.
 | `Timeout` | the run took too long on the service (503) |
 | `Unreachable` | the service could not be reached: refused, DNS, or timed out |
 | `InvalidSignature` | `Webhook.verify` was given a delivery that is unsigned, signed with another secret, or too old |
-| `Rejected` | `push` or `publish` was refused: problems in the definition or failing cases; `#report` has them |
+| `Rejected` | `push`, `publish` or `prove` was refused: problems in the definition or failing cases; `#report` has them |
+| `EngineMissing` | a client was given an `engine` whose gems are not installed |
+| `Unsupported` | a client with an `engine` was asked for something only the service does, such as `push` |
 
 ```ruby
 begin
@@ -332,6 +466,84 @@ class Rep < ApplicationRecord
 end
 ```
 
+## Without the service
+
+The engine that runs blueprints on the service is licensed separately. With it installed, a client runs
+blueprint files in your own process: no URL, no key, and nothing sent anywhere.
+
+```ruby
+ReasonMeThis.configure do |config|
+  config.engine = :rust                    # the engine on its native calculator
+  config.blueprints = "config/blueprints"  # config/blueprints/hall_hire/blueprint.yml, as rmt pull writes it
+  config.native_loop = false               # only to turn the engine's native loop off; leave it out otherwise
+end
+
+ReasonMeThis.run("hall_hire", {sessions: [{from: Time.iso8601("2026-11-02T16:00:00+11:00"), to: Time.iso8601("2026-11-02T22:00:00+11:00")}]})
+```
+
+`run`, `explain`, `schema`, `definitions` and `definition` answer as they do from the service, with the
+same values and the same errors, so models, receipts and hooks work unchanged. A client of its own takes
+the same options: `ReasonMeThis::Client.new(engine: :rust, blueprints: "config/blueprints")`.
+
+An engine that can run a blueprint's steps natively does so unless `native_loop` is false, and falls back by
+itself for a blueprint or a run it cannot. The answers are the same either way; the setting is there to rule
+the native loop out. `ReasonMeThis.configuration.native_loop` reads `true` until you set it. To hear of what
+the engine ran another way, or to have it refuse rather than fall back:
+
+```ruby
+ReasonMeThis.configure do |config|
+  config.native_loop = :strict   # refuse a blueprint the native loop cannot run, with ReasonMeThis::Unsupported
+  config.on_fallback { |taken| logger.warn(taken) }  # {kind: :fallback, blueprint: "rates", version: 2, reason: "..."}
+end
+```
+
+The block is told once of each blueprint that falls back whole (`kind: :fallback`) and of each run that started
+natively and was finished another way (`kind: :retreat`), which `:strict` reports and does not refuse. The
+service, and an engine that has no native loop, take no notice of either setting.
+
+- This gem does not depend on the engine. Add the engine gems you were given to your
+  Gemfile. Without them, a client given an engine raises `ReasonMeThis::EngineMissing` when it is
+  built, saying what could not be loaded. The configured client is built on its first use, so call
+  `ReasonMeThis.default` in the initializer to find out at boot.
+- A name is a folder in `blueprints`. A name the folder does not have is looked for among the blueprints
+  the engine ships. Without `blueprints`, only the shipped ones run.
+- A blueprint without versions is `NAME/blueprint.yml`, with `cases.yml` beside it if you keep one. It, and
+  a shipped blueprint, refuse `version:` and a pinned name such as `"bill@3"` with `InvalidRequest` rather
+  than ignore them, and an explanation's `version` is `"local"`. It takes `on:`, which chooses the versions
+  of what it imports.
+- A blueprint kept in versions has `NAME/versions.yml` beside a folder for each version: `NAME/v1/blueprint.yml`,
+  `NAME/v2/blueprint.yml` and so on, each with its own `cases.yml` if you keep one. `versions.yml` lists every
+  version, with the day it takes effect and a note if you like:
+
+  ```yaml
+  - version: 1
+    note: As first written
+  - version: 2
+    effective_from: 2026-07-01
+  ```
+
+- `version: 2` or `"bill@2"` runs version 2. `on:` runs the version in force that day: the one with the
+  latest `effective_from` on or before it, and of two that take effect the same day, the higher number. A
+  version with no `effective_from` is in force before every dated one. Given neither, or `version: "latest"`,
+  a run takes the version in force today. An explanation and a schema give the number of the version that ran.
+- A version number `versions.yml` does not list, or `"draft"`, or a day before every version takes effect, is
+  `NotFound`. Both `version:` and `on:` is `InvalidRequest`, as on the service. A `versions.yml` with problems
+  refuses every run of its blueprint with `InvalidFacts`, listing them.
+- `definitions` and `definition` list the versions as the service does. Every version listed counts as
+  published and none is retired, so `published_version` is the highest number and `live_version` the one in
+  force today. `definition` shows the blueprint and cases of the highest version.
+- An `imports:` entry names a blueprint in the folder, or else one the engine ships. `rates@3` pins version 3.
+  `rates` takes the version in force on the day the run is for, and through every import below it, or today
+  when the run names no day. A blueprint run by `version:` alone imports as of today. An explanation's
+  `imports` and a schema's `"imports"` give the version each blueprint imported by name ran at, through every
+  import, such as `{rates: 1, tariff: "local"}`. A case in `cases.yml` with `on: 2026-06-30` runs on that day.
+- `push` and `publish` raise `ReasonMeThis::Unsupported`: edit the files, and use the service to publish.
+- A blueprint is read and checked on its first run and kept. It is read again when the day turns and, unless
+  the engine is told the folder will not change (see the engine's own README), when a file in the folder is
+  added, removed or changed.
+- The engine is chosen for the whole process, not for each client, and a run has no time limit.
+- A client takes a `url` or an `engine`, not both. The `rmt` CLI always uses the service.
+
 ## In tests
 
 A client talks through a connection: anything with `request(method, path, body)` that answers
@@ -367,4 +579,9 @@ out by the service from the rep's deals. See its README.
 bundle install
 bundle exec rspec
 bundle exec rubocop
+SRB_SKIP_GEM_RBIS=1 bundle exec srb tc
 ```
+
+The specs of a local engine are skipped unless the engine is in the bundle. To run them, write a
+gemfile of your own that evaluates this one and adds the engine gems, such as `gemfiles/engine.gemfile`
+(`gemfiles/` is ignored by git), and run `BUNDLE_GEMFILE=gemfiles/engine.gemfile bundle exec rspec`.

@@ -2,6 +2,8 @@ require 'json'
 require 'fileutils'
 require 'optparse'
 require 'reason_me_this'
+require 'reason_me_this/blueprint/ruby'
+require 'reason_me_this/blueprint/yaml'
 require 'reason_me_this/cli/output'
 
 module ReasonMeThis
@@ -18,7 +20,8 @@ module ReasonMeThis
         guide                                   print the guide to building a blueprint
         describe                                list step types with examples and the functions formulas can call
         check BLUEPRINT                         list problems with a blueprint file
-        test BLUEPRINT CASES                    run each case's facts and compare the expected outputs
+        fmt BLUEPRINT... [--check]              write blueprint files the one way they are laid out, or say which are not
+        test BLUEPRINT [CASES]                  run each case's facts and compare the expected outputs
         run BLUEPRINT [--facts FILE] [--calculation NAME] [--trace]
                                                 run a blueprint file; facts come from FILE or standard input
 
@@ -29,18 +32,25 @@ module ReasonMeThis
 
       Publish and run definitions:
         push NAME BLUEPRINT [CASES]             save a definition's draft, checked and tested
-        publish NAME [--effective-from DATE] [--no-live]
+        publish NAME [--effective-from DATE] [--no-live] [--no-break-dependents]
                                                 publish the draft as the next version
         run NAME [--version N|draft|--on DATE] [...]
                                                 run a definition, or a shipped blueprint, by name
         schema NAME [--version N|draft|--on DATE] [--calculation NAME]
                                                 print JSON Schemas for a calculation's inputs and outputs
         list                                    list the definitions and their published versions
-        pull NAME [--dir DIR]                   write DIR/NAME/blueprint.yml and cases.yml
+        pull NAME [--dir DIR] [--ruby]          write DIR/NAME/blueprint.yml and cases.yml; --ruby writes blueprint.rb
 
-      A BLUEPRINT ending in .yml or .yaml or containing a / is a file; anything else is a name.
+      Keep a blueprint as Ruby:
+        ruby BLUEPRINT                          write a YAML blueprint file as the Ruby that builds it, beside it
+
+      A BLUEPRINT ending in .yml, .yaml or .rb or containing a / is a file; anything else is a name. A .rb file
+      is run, and the ReasonMeThis::Blueprint it ends with is sent as YAML, with the examples it gives as its
+      cases when no CASES file is named.
       --on YYYY-MM-DD picks the version in effect that day. publish --effective-from makes the new version take
       effect on that day (today by default); --no-live keeps the version that is live now live, so the new one waits.
+      publish goes ahead when a definition that imports NAME would stop passing, and says how it fails;
+      --no-break-dependents refuses instead.
       Every command but guide, describe and skills needs RMT_API_KEY (create one at #{KEYS}).
       RMT_API_URL defaults to #{HOSTED}.
 
@@ -49,9 +59,12 @@ module ReasonMeThis
         --text                                  answer in text (the default at a terminal)
 
       Exit codes: 0 success, 1 a run failed or the service has no such definition or version (404, 410),
-      2 the blueprint has problems, 3 a case failed, 64 usage, 69 the service could not be reached,
+      2 the blueprint has problems or is not laid out, 3 a case failed, 64 usage, 69 the service could not be reached,
       77 the service refused the key
     TEXT
+
+    class Unreadable < Error
+    end
 
     WORKFLOW = <<~MARKDOWN.freeze
       # Building a blueprint
@@ -66,7 +79,8 @@ module ReasonMeThis
       3. Write worked examples first, in a cases file, from figures in the source where it gives them. Work out
          others by hand and say so in the case name.
       4. Write the blueprint.
-      5. Run `rmt check BLUEPRINT` until it prints no problems.
+      5. Run `rmt check BLUEPRINT` until it prints no problems, then `rmt fmt BLUEPRINT` to write it the way every
+         blueprint is laid out.
       6. Run `rmt test BLUEPRINT CASES` until every case passes. Change the blueprint, not the cases,
          unless a case was worked out wrongly.
       7. Run `rmt run BLUEPRINT --facts FACTS.json` for new facts. Add `--trace` to see how every step
@@ -111,6 +125,8 @@ module ReasonMeThis
     rescue OptionParser::ParseError, Errno::ENOENT => e
       @err.puts(e.message)
       usage
+    rescue Unreadable, Blueprint::Ruby::Unwritable => e
+      answered(:problems, {'problems' => [e.message]}, 2)
     end
 
     private
@@ -119,7 +135,7 @@ module ReasonMeThis
       case command
       when 'guide', 'describe', 'list' then send(command)
       when 'skills' then skills(argv)
-      when 'check', 'test', 'run', 'schema', 'push', 'publish', 'pull' then argv.first ? send(command, argv) : usage
+      when 'check', 'fmt', 'test', 'run', 'schema', 'push', 'publish', 'pull', 'ruby' then argv.first ? send(command, argv) : usage
       else usage
       end
     end
@@ -168,15 +184,55 @@ module ReasonMeThis
     end
 
     def check(argv)
-      on_service(:post, '/check', {yaml: File.read(argv.first)}) do |_status, answer|
-        answered(:problems, answer.slice('problems'), answer['problems'].any? ? 2 : 0)
+      on_service(:post, '/check', {yaml: blueprint(argv.first)}) do |_status, answer|
+        answered(:problems, answer.slice('problems', 'details', 'warnings', 'imports'), answer['problems'].any? ? 2 : 0)
       end
     end
 
-    def test(argv)
-      return usage unless argv[1]
+    def fmt(argv)
+      return check_layout(argv - ['--check']) if argv.include?('--check')
 
-      on_service(:post, '/check', {yaml: File.read(argv[0]), cases: File.read(argv[1])}) { |_status, answer| answered(:report, answer, proven(answer)) }
+      laid_out(argv) do |changed|
+        changed.each { |path, written| File.write(path, written) }
+        answered(:laid_out, {'laid_out' => changed.keys}, 0)
+      end
+    end
+
+    def check_layout(paths)
+      return usage if paths.empty?
+
+      laid_out(paths) { |changed| answered(:laid_out, {'not_laid_out' => changed.keys}, changed.empty? ? 0 : 2) }
+    end
+
+    # Yields what each file that is not laid out would be, once the service has read every one of them.
+    def laid_out(paths)
+      changed = {}
+      paths.each do |path|
+        failed = layout(path) { |written| changed[path] = written unless written == File.read(path) }
+        return failed if failed
+      end
+      yield(changed)
+    end
+
+    # The exit code when the service cannot lay the file out, or nil.
+    def layout(path)
+      raise Unreadable.new("#{path} is Ruby; fmt lays out YAML") if path.end_with?('.rb')
+
+      on_service(:post, '/format', {yaml: File.read(path)}) do |status, answer|
+        next answered(:refusal, answer, 1) unless status == 200
+        next answered(:problems, unread(path, answer), 2) if answer['problems'].any?
+
+        yield(answer['yaml'])
+        nil
+      end
+    end
+
+    def unread(path, answer) = {'problems' => answer['problems'], 'details' => Array(answer['details']).map { |detail| {**detail, 'source' => path} }}
+
+    def test(argv)
+      cases = cases(*argv.first(2)) or return usage
+
+      on_service(:post, '/check', {yaml: blueprint(argv[0]), cases:}) { |_status, answer| answered(:report, answer, proven(answer)) }
     end
 
     def run(argv)
@@ -190,7 +246,7 @@ module ReasonMeThis
       body = {facts:, **options.slice(:calculation, :version, :on, :trace)}
       return ran(:post, "/definitions/#{argv.first}/run", body, options) unless path?(argv.first)
 
-      ran(:post, '/try', {yaml: File.read(argv.first), **body.except(:version, :on)}, options)
+      ran(:post, '/try', {yaml: blueprint(argv.first), **body.except(:version, :on)}, options)
     end
 
     def choosing(parser, options)
@@ -232,10 +288,10 @@ module ReasonMeThis
     end
 
     def push(argv)
-      name, blueprint, cases = argv
-      return usage unless blueprint
+      name, file, cases = argv
+      return usage unless file
 
-      body = {yaml: File.read(blueprint), cases: cases ? File.read(cases) : ''}
+      body = {yaml: blueprint(file), cases: cases(file, cases) || ''}
       on_service(:put, "/definitions/#{name}", body) { |_status, answer| answered(:report, answer, proven(answer)) }
     end
 
@@ -244,6 +300,7 @@ module ReasonMeThis
       OptionParser.new do |parser|
         parser.on('--effective-from DATE') { |day| options[:effective_from] = day }
         parser.on('--[no-]live') { |live| options[:live] = live }
+        parser.on('--[no-]break-dependents') { |broken| options[:break_dependents] = broken }
       end.parse!(argv)
       on_service(:post, "/definitions/#{argv.first}/publish", (options unless options.empty?)) do |status, answer|
         status == 201 ? answered(:published, answer, 0, name: argv.first) : answered(:report, answer, proven(answer))
@@ -256,13 +313,54 @@ module ReasonMeThis
 
     def pull(argv)
       options = {dir: '.'}
-      OptionParser.new { |parser| parser.on('--dir DIR') { |dir| options[:dir] = dir } }.parse!(argv)
+      OptionParser.new do |parser|
+        parser.on('--dir DIR') { |dir| options[:dir] = dir }
+        parser.on('--ruby') { options[:ruby] = true }
+      end.parse!(argv)
       name = argv.first
       on_service(:get, "/definitions/#{name}") do |status, answer|
         next answered(:refusal, answer, 1) unless status == 200
 
-        write_new({'blueprint.yml' => answer['yaml'], 'cases.yml' => answer['cases']}.transform_keys { |file| File.join(options[:dir], name, file) })
+        kept = options[:ruby] ? {'blueprint.rb' => as_ruby(answer['yaml'], name)} : {'blueprint.yml' => answer['yaml']}
+        write_new({**kept, 'cases.yml' => answer['cases']}.transform_keys { |file| File.join(options[:dir], name, file) })
       end
+    end
+
+    def ruby(argv)
+      path = argv.first
+      name = File.basename(path, '.*')
+      name = File.basename(File.dirname(File.expand_path(path))) if name == 'blueprint'
+      write_new({"#{path.sub(/\.ya?ml\z/, '')}.rb" => as_ruby(File.read(path), name)})
+    end
+
+    def as_ruby(yaml, name)
+      Blueprint::Ruby.write(Blueprint::Yaml.read(yaml), name)
+    rescue Psych::SyntaxError => e
+      raise Unreadable.new("The blueprint is not valid YAML: #{e.message}")
+    end
+
+    def blueprint(path) = path.end_with?('.rb') ? built(path).yaml : File.read(path)
+
+    # The cases file, or without one the examples a Ruby file gives.
+    def cases(blueprint, path = nil)
+      return File.read(path) if path
+
+      built(blueprint).cases_yaml if blueprint.end_with?('.rb')
+    end
+
+    # A Ruby file is run for the blueprint it ends with.
+    def built(path)
+      built = evaluated(path)
+      return built if built.is_a?(Blueprint)
+
+      raise Unreadable.new("#{path} should end with the blueprint it builds, a ReasonMeThis::Blueprint, not #{built.inspect}")
+    end
+
+    def evaluated(path)
+      Module.new.module_eval(File.read(path), path)
+    rescue ScriptError, StandardError => e
+      line = e.backtrace_locations&.find { |location| location.path == path }&.lineno
+      raise Unreadable.new("#{path} could not be run: #{e.class}: #{e.message}#{" (line #{line})" if line}")
     end
 
     def write_new(files, force: false)
@@ -294,7 +392,7 @@ module ReasonMeThis
       answer['failed'].to_i.positive? ? 3 : 0
     end
 
-    def path?(argument) = argument.end_with?('.yml', '.yaml') || argument.include?('/')
+    def path?(argument) = argument.end_with?('.yml', '.yaml', '.rb') || argument.include?('/')
 
     def answered(kind, answer, code, context = {})
       @output.show(kind, answer, **context)
