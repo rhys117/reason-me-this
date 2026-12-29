@@ -184,8 +184,19 @@ ROOM_HIRE.to_h                                          # the document, with tex
   `optional:` and, on a number or a string, `one_of:`. A block on a `list` gives the fields of each row. `input :name,
   :type, key: value` writes an input of any other type or with any other key.
 - A step is written by its type, name first: `formula`, `rules`, `lookup`, `decide`, `run`, `repeat`, `sum`,
-  `group`, `compare` and `slice`, each taking the keys the blueprint format gives it. `step :name, :type, spec`
-  writes a step of any other type.
+  `group`, `compare` and `slice`, each taking the keys the blueprint format gives it. What a `run` or `repeat` runs, a
+  `sum` adds up and a `compare` chooses between comes second, without its key:
+
+  ```ruby
+  run :priced, :session_price, over: :sessions, with: {member: "member"}
+  repeat :instalments, :instalment, times: 3, position: :number
+  sum :cost, :price, of: :priced
+  group :by_period, of: :priced, by: [:period], sum: [:price]
+  compare :discount, [:member_discount, :long_hire_discount], pick: :highest
+  decide :fee, table: :fees, given: {kilograms: :weight}, hit: :first, value: :fee
+  ```
+
+  `step :name, :type, spec` writes a step of any other type.
 - `.when(condition, else: formula)` on any step makes it conditional.
 - `requires "condition", say: "why"` refuses facts that do not meet it, in the words of `say`, and `ensures "condition"`
   fails a run whose answer breaks it.

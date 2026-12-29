@@ -315,12 +315,17 @@ module ReasonMeThis
 
     # A Ruby file is run for the blueprint it ends with.
     def built(path)
-      built = Module.new.module_eval(File.read(path), path)
+      built = evaluated(path)
       return built if built.is_a?(Blueprint)
 
       raise Unreadable.new("#{path} should end with the blueprint it builds, a ReasonMeThis::Blueprint, not #{built.inspect}")
+    end
+
+    def evaluated(path)
+      Module.new.module_eval(File.read(path), path)
     rescue ScriptError, StandardError => e
-      raise e.is_a?(Unreadable) ? e : Unreadable.new("#{path} could not be run: #{e.class}: #{e.message}")
+      line = e.backtrace_locations&.find { |location| location.path == path }&.lineno
+      raise Unreadable.new("#{path} could not be run: #{e.class}: #{e.message}#{" (line #{line})" if line}")
     end
 
     def write_new(files)

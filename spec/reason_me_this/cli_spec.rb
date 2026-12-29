@@ -343,13 +343,13 @@ RSpec.describe ReasonMeThis::CLI do
     end
 
     it 'exits 2 with the problem when a Ruby file does not run, does not end with a blueprint, or a file cannot be written as Ruby' do
-      File.write('broken.rb', 'ReasonMeThis::Blueprint.define { calculation(:total) { formulae :total, 1 } }')
+      File.write('broken.rb', "ReasonMeThis::Blueprint.define do\n  calculation(:total) do\n    sum :total, of: :rows\n  end\nend\n")
       File.write('other.rb', '1 + 1')
       File.write('odd.yml', "version: 2\ncalculations: {}\n")
       File.write('bad.yml', 'calculations: {')
 
       expect(%w[broken.rb other.rb].map { |file| rmt('check', file) } + %w[odd.yml bad.yml].map { |file| rmt('ruby', file) }).to eq([2, 2, 2, 2])
-      expect(out.string).to include("broken.rb could not be run: NoMethodError: undefined method 'formulae'",
+      expect(out.string).to include('broken.rb could not be run: ArgumentError: wrong number of arguments (given 1, expected 2; required keyword: of) (line 3)',
                                     'other.rb should end with the blueprint it builds, a ReasonMeThis::Blueprint, not 2',
                                     'a blueprint has version, which cannot be written in Ruby', 'The blueprint is not valid YAML')
       expect(connection.requests).to eq([])
