@@ -123,6 +123,8 @@ module ReasonMeThis
 
         def created(answer) = answer[:created].map { |path| "Wrote #{path}" }.join("\n")
 
+        def skills(answer) = answer[:skills].map { |skill| "#{bold(skill[:name])}\n  #{skill[:description]}" }.join("\n")
+
         def laid_out(answer)
           return fail("Not laid out: #{answer[:not_laid_out].join(', ')}") if answer[:not_laid_out]&.any?
 
