@@ -2,18 +2,22 @@
 calculations:
   hire:
     inputs:
-      hours: {type: number}
-      hourly: {type: number, default: 60}
-      booked_on: {type: date, optional: true}
+      hours: number
+      hourly: number, default 60
+      booked_on: date, optional
     steps:
-      - {name: cost, formula: hours * hourly}
-      - {name: total, formula: 'ROUND(cost, 2)'}
-    outputs: [total, {name: booked_on, optional: true}]
+      cost: hours * hourly
+      total: ROUND(cost, 2)
+    outputs:
+      - total
+      - booked_on: date, optional
     events:
-      - {name: long_hire, when: hours > 8, data: [total]}
+      long_hire:
+        when: hours > 8
+        data: [total]
   deposit:
     inputs:
-      total: {type: number}
+      total: number
     steps:
-      - {name: due, formula: 'ROUND(total / total * total * 0.2, 2)'}
+      due: ROUND(total / total * total * 0.2, 2)
     outputs: [due]

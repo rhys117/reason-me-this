@@ -133,7 +133,7 @@ RSpec.describe ReasonMeThis::Client do
       let(:body) { {'problems' => [], 'passed' => 0, 'failed' => 0, 'cases' => []} }
 
       it 'checks it beside them' do
-        client.prove(ReasonMeThis::Blueprint.define { calculation(:fee) { formula :fee, '6' } })
+        client.prove(ReasonMeThis::Blueprint.define { calculation(:fee) { step :fee, '6' } })
 
         expect(connection.requests.last).to match([:post, '/check', hash_including(blueprints: sent)])
       end
@@ -157,7 +157,7 @@ RSpec.describe ReasonMeThis::Client do
     let(:blueprint) do
       ReasonMeThis::Blueprint.define do
         calculation :bill do
-          formula :total, 'units * 3'
+          step :total, 'units * 3'
           outputs :total
           example 'two units', facts: {units: 2}, expect: {total: 6}
         end

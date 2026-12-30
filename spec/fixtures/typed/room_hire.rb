@@ -9,11 +9,11 @@ ROOM_HIRE = ReasonMeThis::Blueprint.define do
       date :booked_on, optional: true
     end
 
-    formula :cost, 'hours * hourly'
-    formula :total, 'ROUND(cost, 2)'
+    step :cost, 'hours * hourly'
+    step :total, 'ROUND(cost, 2)'
 
     outputs :total
-    output :booked_on, optional: true
+    output :booked_on, :date, optional: true
     event :long_hire, 'hours > 8', data: [:total]
 
     example 'two hours at the usual rate', facts: {hours: 2}, expect: {total: 120}
@@ -22,7 +22,7 @@ ROOM_HIRE = ReasonMeThis::Blueprint.define do
   calculation :deposit do
     inputs { number :total }
 
-    formula :due, 'ROUND(total / total * total * 0.2, 2)'
+    step :due, 'ROUND(total / total * total * 0.2, 2)'
     outputs :due
   end
 end #: ReasonMeThis::Blueprint

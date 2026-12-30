@@ -6,13 +6,14 @@ module ReasonMeThis
     class Fields
       #: -> void
       def initialize
-        @fields = {} #: Hash[Symbol, Hash[Symbol, untyped]]
+        @fields = {} #: Hash[Symbol, String | Hash[Symbol, untyped]]
       end
 
-      #: (Symbol, ?default: untyped, ?optional: bool, ?one_of: (Array[String] | Hash[Symbol, Symbol])?) -> void
+      # one_of: is the values it may have, or the column of a table that holds them, such as 'rates.period'.
+      #: (Symbol, ?default: untyped, ?optional: bool, ?one_of: (Array[Numeric] | String)?) -> void
       def number(name, default: nil, optional: false, one_of: nil) = field(name, :number, default:, optional:, one_of:)
 
-      #: (Symbol, ?default: untyped, ?optional: bool, ?one_of: (Array[String] | Hash[Symbol, Symbol])?) -> void
+      #: (Symbol, ?default: untyped, ?optional: bool, ?one_of: (Array[String] | String)?) -> void
       def string(name, default: nil, optional: false, one_of: nil) = field(name, :string, default:, optional:, one_of:)
 
       #: (Symbol, ?default: untyped, ?optional: bool) -> void
@@ -27,24 +28,27 @@ module ReasonMeThis
       # With a block, the fields each row must have. Without one, the list takes anything.
       #: (Symbol, ?default: Array[untyped]?, ?optional: bool) ?{ () [self: Fields] -> void } -> void
       def list(name, default: nil, optional: false, &block)
+        type = Declared.write(:list, default:, optional:)
+        return input(name, type) unless block
+
         row = Fields.new
-        row.instance_eval(&block) if block
-        field(name, :list, default:, optional:, of: (row.to_h if block))
+        row.instance_eval(&block)
+        @fields[name] = {type:, of: row.to_h}
       end
 
-      # An input of a type, or with a key, this gem has no method for.
-      #: (Symbol, Symbol, **untyped) -> void
-      def input(name, type, **keys)
-        @fields[name] = {type:, **keys}
+      # An input as a blueprint file writes one: input :kind, 'string, one of hall | room'.
+      #: (Symbol, String) -> void
+      def input(name, written)
+        @fields[name] = written
       end
 
-      #: -> Hash[Symbol, Hash[Symbol, untyped]]
+      #: -> Hash[Symbol, String | Hash[Symbol, untyped]]
       def to_h = @fields
 
       private
 
       #: (Symbol, Symbol, **untyped) -> void
-      def field(name, type, **keys) = input(name, type, **keys.compact.reject { |key, held| key == :optional && !held })
+      def field(name, type, **keys) = input(name, Declared.write(type, **keys))
     end
   end
 end

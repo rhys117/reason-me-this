@@ -4,9 +4,8 @@ imports: [room_hire]
 calculations:
   suite:
     inputs:
-      hours: {type: number}
+      hours: number
     steps:
-      - name: room
-        run: {calculation: hire}
-      - {name: total, formula: room.total * 2}
+      room: run hire
+      total: room.total * 2
     outputs: [total]

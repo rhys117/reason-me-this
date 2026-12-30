@@ -14,7 +14,7 @@ RSpec.describe ReasonMeThis::WorkingCopy do
     end
   end
 
-  def ruby(examples = '') = "ReasonMeThis::Blueprint.define do\n  calculation(:rate) do\n    formula :fee, '6'\n    outputs :fee\n#{examples}  end\nend\n"
+  def ruby(examples = '') = "ReasonMeThis::Blueprint.define do\n  calculation(:rate) do\n    step :fee, '6'\n    outputs :fee\n#{examples}  end\nend\n"
 
   it 'gives each version by its folder, with the number and the day its file is named for and the cases of that number' do
     write('hire/v10-2027-07-01.yml' => 'later', 'hire/v2-2026-07-01.yaml' => 'now', 'hire/v2.cases.yml' => 'cases', 'rates/v1.yml' => 'rates')

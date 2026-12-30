@@ -7,7 +7,7 @@ RSpec.describe ReasonMeThis::CLI do
   let(:err) { StringIO.new }
   let(:answers) { {} }
   let(:connection) { ScriptedConnection.new(answers) }
-  let(:blueprint) { "calculations:\n  total:\n    inputs: {units: {type: number}}\n    steps: [{name: total, formula: units * 3}]\n    outputs: [total]\n" }
+  let(:blueprint) { "calculations:\n  total:\n    inputs: {units: number}\n    steps: {total: units * 3}\n    outputs: [total]\n" }
 
   def rmt(*argv, input: '', env: {'RMT_API_KEY' => 'k'}) = described_class.call(argv, out:, err:, input: StringIO.new(input), env:, connection:)
 
@@ -50,7 +50,7 @@ RSpec.describe ReasonMeThis::CLI do
   end
 
   describe 'fmt' do
-    def written = "calculations:\n  total:\n    steps: []\n"
+    def written = "calculations:\n  total:\n    steps: {}\n"
 
     it 'writes each file as the service lays it out, and names those it changed' do
       answers[[:post, '/format']] = [200, {'problems' => [], 'yaml' => written}]
@@ -335,7 +335,7 @@ RSpec.describe ReasonMeThis::CLI do
               number :units
             end
 
-            formula :total, 'units * 3'
+            step :total, 'units * 3'
 
             outputs :total
           end
@@ -393,13 +393,13 @@ RSpec.describe ReasonMeThis::CLI do
     end
 
     it 'exits 2 with the problem when a Ruby file does not run, does not end with a blueprint, or a file cannot be written as Ruby' do
-      File.write('broken.rb', "ReasonMeThis::Blueprint.define do\n  calculation(:total) do\n    sum :total, of: :rows\n  end\nend\n")
+      File.write('broken.rb', "ReasonMeThis::Blueprint.define do\n  calculation(:total) do\n    step :total\n  end\nend\n")
       File.write('other.rb', '1 + 1')
       File.write('odd.yml', "version: 2\ncalculations: {}\n")
       File.write('bad.yml', 'calculations: {')
 
       expect(%w[broken.rb other.rb].map { |file| rmt('check', file) } + %w[odd.yml bad.yml].map { |file| rmt('ruby', file) }).to eq([2, 2, 2, 2])
-      expect(out.string).to include('broken.rb could not be run: ArgumentError: wrong number of arguments (given 1, expected 2; required keyword: of) (line 3)',
+      expect(out.string).to include('broken.rb could not be run: ArgumentError: wrong number of arguments (given 1, expected 2) (line 3)',
                                     'other.rb should end with the blueprint it builds, a ReasonMeThis::Blueprint, not 2',
                                     'a blueprint has version, which cannot be written in Ruby', 'The blueprint is not valid YAML')
       expect(connection.requests).to eq([])
@@ -521,7 +521,7 @@ RSpec.describe ReasonMeThis::CLI do
 
   describe 'describe and guide' do
     def catalogue
-      {'steps' => {'formula' => {'purpose' => 'work out a value', 'example' => '- name: x'}}, 'input_types' => {}, 'input_options' => {},
+      {'steps' => {'formula' => {'purpose' => 'work out a value', 'example' => 'total: price * quantity'}}, 'input_types' => {}, 'input_options' => {},
        'cases' => {}, 'formulas' => {'functions' => %w[ROUND IF],
                                      'usage' => {'ROUND' => 'ROUND(x, places): rounds half away from zero', 'IF' => 'IF(condition, then, else)'}},
        'guide' => "## Shape\n"}

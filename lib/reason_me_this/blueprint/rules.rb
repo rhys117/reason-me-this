@@ -6,17 +6,17 @@ module ReasonMeThis
     class Rules
       #: -> void
       def initialize
-        @rules = [] #: Array[Hash[Symbol, untyped]]
+        @rules = {} #: Hash[Symbol, untyped]
       end
 
       # A rule without a value gives its name.
       #: (Symbol, String | bool, ?value: (String | Numeric | bool)?) -> void
       def rule(name, condition, value: nil)
-        @rules << {name:, when: condition, value:}.compact
+        @rules[name] = value.nil? ? condition : {when: condition, value:}
       end
 
-      #: -> Array[Hash[Symbol, untyped]]
-      def to_a = @rules
+      #: -> Hash[Symbol, untyped]
+      def to_h = @rules
     end
   end
 end

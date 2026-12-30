@@ -75,33 +75,64 @@ RSpec.describe ReasonMeThis::Blueprint do
           'on': 'yes'
       calculations:
         rate:
-          steps: []
+          steps: {}
           outputs: [rates]
     YAML
   end
 
-  it 'writes every kind of step, each with the keys it was given' do
+  it 'writes every kind of step as a blueprint file does, each with what goes beside it' do
     expect(VENUE_HIRE.to_h.dig('calculations', 'booking', 'steps')).to eq(read(<<~YAML))
-      - {name: pieces, slice: {over: sessions, without: breaks, at_hours: [0, 7, 18, 21], after: {minutes: overtime_after, per: DATE(from), tag: overtime}}}
-      - {name: priced, run: {calculation: piece, over: pieces, position: place}}
-      - {name: minutes, sum: {output: minutes, of: priced}}
-      - {name: cost, sum: {output: amount, of: priced}}
-      - {name: by_period, group: {of: priced, by: [period], sum: [amount]}}
-      - {name: discount, decide: {table: discounts, given: {members: members, day: day}, hit: first, value: discount, default: 0}}
-      - name: loyalty
+      pieces:
+        slice: {over: sessions, without: breaks, at_hours: [0, 7, 18, 21], after: {minutes: overtime_after, per: DATE(from), tag: overtime}}
+      priced: {value: run piece over pieces, position: place}
+      minutes: sum minutes of priced
+      cost: sum amount of priced
+      by_period: group priced by period, sum amount
+      discount: decide discount in discounts by members and day, first, default 0
+      loyalty:
+        pick: highest
         rules:
-          pick: highest
-          otherwise: 0
-          rules: [{name: club, when: members >= 50, value: 15}, {name: group, when: members >= 20, value: 12}]
-      - {name: "off", compare: {steps: [discount, loyalty], pick: highest}}
-      - {name: total, formula: 'less(cost, off)'}
-      - {name: deposit, formula: 'ROUND(total * 0.2, 2)', when: NOT(deposit_paid), else: 0}
-      - {name: instalments, repeat: {calculation: instalment, times: 3, with: {total: total}, position: number}}
-      - {name: note, formula: 'CONCAT("Booked for ", minutes, " minutes")'}
+          club: {when: members >= 50, value: 15}
+          group: {when: members >= 20, value: 12}
+        otherwise: 0
+      "off": highest of discount and loyalty
+      total: less(cost, off)
+      deposit: {value: 'ROUND(total * 0.2, 2)', when: NOT(deposit_paid), else: 0}
+      instalments: {value: repeat instalment, times: 3, with: {total: total}, position: number}
+      note: CONCAT("Booked for ", minutes, " minutes")
     YAML
-    expect(VENUE_HIRE.to_h.dig('calculations', 'piece', 'steps', 1)).to eq(
-      'name' => 'period', 'lookup' => {'table' => 'periods', 'where' => {}, 'value' => 'period', 'band' => {'by' => 'hour', 'below' => 'until'}}
+  end
+
+  it 'writes an input as its type and what else is said of it, with quotes where a word needs them' do
+    blueprint = described_class.define do
+      calculation :hire do
+        inputs do
+          string :room, one_of: ['the hall', 'bar, upstairs', 'rates.period'], default: 'bar, upstairs'
+          string :period, one_of: 'rates.period', optional: true
+          number :hourly, one_of: [60, BigDecimal('82.50')], default: 61.5
+          date :from, default: Date.new(2026, 7, 1)
+          boolean :member, default: false
+          list :breaks, default: []
+          list(:extras, default: [{item: 'chairs', price: BigDecimal('1.5')}]) { string :item, default: 'chairs' }
+          input :guests, 'number, optional'
+        end
+      end
+    end
+
+    expect(blueprint.to_h.dig('calculations', 'hire', 'inputs')).to eq(
+      'room' => 'string, one of the hall | "bar, upstairs" | "rates.period", default "bar, upstairs"', 'period' => 'string, one of rates.period, optional',
+      'hourly' => 'number, one of 60 | 82.5, default 61.5', 'from' => 'date, default 2026-07-01', 'member' => 'boolean, default false',
+      'breaks' => 'list, default none', 'extras' => {'type' => 'list, default [{item: "chairs", price: 1.5}]', 'of' => {'item' => 'string, default chairs'}},
+      'guests' => 'number, optional'
     )
+  end
+
+  it 'refuses a word no input can have, and a step or an event with the name of another' do
+    inputs = -> (&block) { described_class.define { calculation(:hire, &block) } }
+
+    expect { inputs.call { inputs { string :size, default: '5", wide' } } }.to raise_error(ArgumentError, /among its words: it has a double quote/)
+    expect { inputs.call { 2.times { step :total, '1' } } }.to raise_error(ArgumentError, 'step total is there twice; give each its own name')
+    expect { inputs.call { 2.times { event :late, 'true' } } }.to raise_error(ArgumentError, 'event late is there twice; give each its own name')
   end
 
   it 'takes the version of an import apart from its name, one import at a time' do
@@ -109,34 +140,45 @@ RSpec.describe ReasonMeThis::Blueprint do
     expect { described_class.define { import 'rates', 'fees', version: 3 } }.to raise_error(ArgumentError, 'import rates, fees one at a time to give a version')
   end
 
-  it 'writes imports, list rows and their defaults, a band up to its edge, the words an input takes and a repeat that runs until an output is true' do
+  it 'writes imports, list rows and their defaults, functions, reasons and a repeat that runs until an output is true' do
     blueprint = described_class.define do
       import 'rates', 'shared/tables.yml'
       import 'fees', version: 3
+      function 'halved(amount)', 'amount / 2', description: 'Half of it'
+      function 'twice(amount)', 'amount * 2'
       calculation :rounds do
         inputs do
           list(:blows) { number :damage, default: 1 }
           string :difficulty, one_of: %w[regular hard]
           number :strength
         end
-        lookup :armour, table: :armour, value: :armour, band: {by: :strength, up_to: :limit}
-        repeat :fight, :round, until: :over, limit: 50, carry: {standing: :standing_after}, start: {standing: 10}
+        requires 'strength > 0', say: 'a fighter has some strength'
+        requires 'strength < 100'
+        step :fight, 'repeat round', until: :over, limit: 50, carry: {standing: :standing_after}, start: {standing: 10}
         outputs :fight
+        event :lost, 'fight.standing = 0'
       end
     end
 
     expect(blueprint.to_h).to eq(read(<<~YAML))
       imports: [rates, shared/tables.yml, fees@3]
+      functions:
+        halved(amount): {description: Half of it, value: amount / 2}
+        twice(amount): amount * 2
       calculations:
         rounds:
           inputs:
-            blows: {type: list, of: {damage: {type: number, default: 1}}}
-            difficulty: {type: string, one_of: [regular, hard]}
-            strength: {type: number}
+            blows: {type: list, of: {damage: 'number, default 1'}}
+            difficulty: string, one of regular | hard
+            strength: number
+          requires:
+            - a fighter has some strength: strength > 0
+            - strength < 100
           steps:
-            - {name: armour, lookup: {table: armour, where: {}, value: armour, band: {by: strength, up_to: limit}}}
-            - {name: fight, repeat: {calculation: round, until: over, limit: 50, carry: {standing: standing_after}, start: {standing: 10}}}
+            fight: {value: repeat round, until: over, limit: 50, carry: {standing: standing_after}, start: {standing: 10}}
           outputs: [fight]
+          events:
+            lost: fight.standing = 0
     YAML
   end
 

@@ -1,9 +1,9 @@
 # typed: strict
 
 require 'time'
+require 'reason_me_this/blueprint/declared'
 require 'reason_me_this/blueprint/fields'
 require 'reason_me_this/blueprint/rules'
-require 'reason_me_this/blueprint/step'
 require 'reason_me_this/blueprint/calculation'
 
 module ReasonMeThis
@@ -34,7 +34,7 @@ module ReasonMeThis
       @description = nil #: String?
       @imports = [] #: Array[String]
       @tables = {} #: Hash[Symbol, Array[Hash[Symbol, untyped]] | Hash[Symbol, untyped]]
-      @functions = {} #: Hash[Symbol, Hash[Symbol, untyped]]
+      @functions = {} #: Hash[String, String | Hash[Symbol, String]]
       @calculations = {} #: Hash[Symbol, Calculation]
     end
 
@@ -61,10 +61,10 @@ module ReasonMeThis
       @tables[name] = listed || {columns:, rows:}
     end
 
-    # A formula with a name, for other formulas to call with the values it takes, in that order.
-    #: (Symbol, String, takes: Array[Symbol], ?description: String?) -> void
-    def function(name, formula, takes:, description: nil)
-      @functions[name] = {description:, takes:, formula:}.compact
+    # A formula with a name and what it takes, such as less(amount, percent), for other formulas to call.
+    #: (String, String, ?description: String?) -> void
+    def function(signature, formula, description: nil)
+      @functions[signature] = description ? {description:, value: formula} : formula
     end
 
     # The first calculation is the one run when none is named.
