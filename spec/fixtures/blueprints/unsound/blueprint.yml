@@ -1,7 +1,7 @@
 calculations:
   hire:
     inputs:
-      hours: {type: number}
+      hours: number
     steps:
-      - {name: cost, formula: hours * hourly}
+      cost: hours * hourly
     outputs: [cost]

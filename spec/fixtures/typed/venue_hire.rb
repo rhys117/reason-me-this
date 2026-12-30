@@ -6,7 +6,7 @@ VENUE_HIRE = ReasonMeThis::Blueprint.define do
   table :rates, columns: [:period, :hourly], rows: [['daytime', 60], ['evening', 80], ['late', 100]]
   table :discounts, [{members: '>= 10', day: %w[sat sun], discount: 5}, {members: '>= 10', discount: 10}]
 
-  function :less, 'ROUND(amount * (100 - percent) / 100, 2)', takes: [:amount, :percent]
+  function 'less(amount, percent)', 'ROUND(amount * (100 - percent) / 100, 2)'
 
   calculation :booking do
     description 'What a booking comes to, for all of its sessions.'
@@ -21,7 +21,7 @@ VENUE_HIRE = ReasonMeThis::Blueprint.define do
       number :overtime_loading, default: BigDecimal('1.5')
       number :members, default: 0
       string :day, default: 'mon', one_of: %w[mon sat sun]
-      string :usual_period, default: 'daytime', one_of: {table: :rates, column: :period}
+      string :usual_period, default: 'daytime', one_of: 'rates.period'
       boolean :deposit_paid, default: false
     end
 
@@ -29,23 +29,23 @@ VENUE_HIRE = ReasonMeThis::Blueprint.define do
 
     slice :pieces, over: :sessions, without: :breaks, at_hours: [0, 7, 18, 21],
                    after: {minutes: 'overtime_after', per: 'DATE(from)', tag: :overtime}
-    run :priced, :piece, over: :pieces, position: :place
-    sum :minutes, :minutes, of: :priced
-    sum :cost, :amount, of: :priced
-    group :by_period, of: :priced, by: [:period], sum: [:amount]
-    decide :discount, table: :discounts, given: {members: :members, day: :day}, hit: :first, value: :discount, default: 0
+    step :priced, 'run piece over pieces', position: :place
+    step :minutes, 'sum minutes of priced'
+    step :cost, 'sum amount of priced'
+    step :by_period, 'group priced by period, sum amount'
+    step :discount, 'decide discount in discounts by members and day, first, default 0'
     rules :loyalty, pick: :highest, otherwise: 0 do
       rule :club, 'members >= 50', value: 15
       rule :group, 'members >= 20', value: 12
     end
-    compare :off, [:discount, :loyalty]
-    formula :total, 'less(cost, off)'
-    formula(:deposit, 'ROUND(total * 0.2, 2)').when('NOT(deposit_paid)', else: 0)
-    repeat :instalments, :instalment, times: 3, position: :number, with: {total: 'total'}
-    step :note, :formula, 'CONCAT("Booked for ", minutes, " minutes")'
+    step :off, 'highest of discount and loyalty'
+    step :total, 'less(cost, off)'
+    step :deposit, 'ROUND(total * 0.2, 2)', when: 'NOT(deposit_paid)', else: 0
+    step :instalments, 'repeat instalment', times: 3, position: :number, with: {total: 'total'}
+    step :note, 'CONCAT("Booked for ", minutes, " minutes")'
 
     outputs :priced, :minutes, :by_period, :off, :total, :instalments
-    output :deposit, type: :number
+    output :deposit, :number
     event :long_booking, 'minutes > 600', data: [:minutes]
     ensures 'total <= cost'
 
@@ -63,11 +63,11 @@ VENUE_HIRE = ReasonMeThis::Blueprint.define do
       number :place
     end
 
-    formula :hour, 'HOUR(from)'
-    lookup :period, table: :periods, value: :period, band: {by: :hour, below: :until}
-    lookup :hourly, table: :rates, where: {period: :period}, value: :hourly
-    formula :loading, 'IF(overtime, overtime_loading, 1)'
-    formula :amount, 'minutes / 60 * hourly * loading'
+    step :hour, 'HOUR(from)'
+    step :period, 'lookup period in periods, lowest until > hour'
+    step :hourly, 'lookup hourly in rates by period'
+    step :loading, 'IF(overtime, overtime_loading, 1)'
+    step :amount, 'minutes / 60 * hourly * loading'
 
     outputs :from, :minutes, :period, :overtime, :amount
   end
@@ -78,7 +78,7 @@ VENUE_HIRE = ReasonMeThis::Blueprint.define do
       number :number
     end
 
-    formula :due, 'ROUND(total / 3, 2)'
+    step :due, 'ROUND(total / 3, 2)'
     outputs :number, :due
   end
 end #: ReasonMeThis::Blueprint

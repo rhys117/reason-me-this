@@ -237,7 +237,7 @@ RSpec.describe ReasonMeThis::Engines do
       let(:suite) do
         <<~YAML
           imports: [room_hire]
-          calculations: {suite: {inputs: {hours: {type: number}}, steps: [{name: room, run: {calculation: hire}}], outputs: [room]}}
+          calculations: {suite: {inputs: {hours: number}, steps: {room: run hire}, outputs: [room]}}
         YAML
       end
 
@@ -250,7 +250,7 @@ RSpec.describe ReasonMeThis::Engines do
         File.utime(at, at, path)
       end
 
-      def hire(hourly) = "calculations: {hire: {inputs: {hours: {type: number}}, steps: [{name: total, formula: hours * #{hourly}}], outputs: [total]}}"
+      def hire(hourly) = "calculations: {hire: {inputs: {hours: number}, steps: {total: hours * #{hourly}}, outputs: [total]}}"
 
       it 'lists only the folders whose names a definition can have' do
         write('room_hire', hire(60), at: Time.at(1_000))
@@ -289,7 +289,7 @@ RSpec.describe ReasonMeThis::Engines do
           import :rates
           calculation :invoice do
             inputs { number :hours }
-            run :billed, :hire
+            step :billed, 'run hire'
             outputs :billed
             example 'before July', on: Date.new(2026, 6, 30), facts: {hours: 1}, expect: {billed: {total: 50}}
             example 'from July', on: Date.new(2026, 7, 1), facts: {hours: 1}, expect: {billed: {total: 60}}
@@ -301,7 +301,7 @@ RSpec.describe ReasonMeThis::Engines do
         FileUtils.mkdir_p(File.join(blueprints, 'rates'))
         {'v1' => 50, 'v2-2026-07-01' => 60}.each do |named, hourly|
           File.write(File.join(blueprints, "rates/#{named}.yml"),
-                     "calculations: {hire: {inputs: {hours: {type: number}}, steps: [{name: total, formula: hours * #{hourly}}], outputs: [total]}}")
+                     "calculations: {hire: {inputs: {hours: number}, steps: {total: hours * #{hourly}}, outputs: [total]}}")
         end
       end
 

@@ -199,12 +199,12 @@ document a blueprint file holds, so it is pushed, checked and run exactly as one
 ```ruby
 ROOM_HIRE = ReasonMeThis::Blueprint.define do
   table :rates, columns: [:period, :hourly], rows: [["daytime", 60], ["evening", 80]]
-  function :less, "ROUND(amount * (100 - percent) / 100, 2)", takes: [:amount, :percent]
+  function "less(amount, percent)", "ROUND(amount * (100 - percent) / 100, 2)"
 
   calculation :hire do
     inputs do
       number :hours
-      string :period, default: "daytime", one_of: {table: :rates, column: :period}
+      string :period, default: "daytime", one_of: "rates.period"
       boolean :member, default: false
       list :extras, default: [] do
         string :item
@@ -213,17 +213,17 @@ ROOM_HIRE = ReasonMeThis::Blueprint.define do
     end
     requires "hours > 0", say: "a hire is longer than nothing"
 
-    lookup :hourly, table: :rates, where: {period: :period}, value: :hourly
-    formula :cost, "hours * hourly + SUM(PLUCK(extras, price))"
+    step :hourly, "lookup hourly in rates by period"
+    step :cost, "hours * hourly + SUM(extras.price)"
     rules :discount, pick: :highest, otherwise: 0 do
       rule :member, "member", value: 10
       rule :long_hire, "hours >= 8", value: 15
     end
-    formula :total, "less(cost, discount)"
-    formula(:deposit, "ROUND(total * 0.2, 2)").when("total > 200", else: 0)
+    step :total, "less(cost, discount)"
+    step :deposit, "ROUND(total * 0.2, 2)", when: "total > 200", else: 0
 
     outputs :total, :discount
-    output :deposit, type: :number
+    output :deposit, :number
     event :long_hire, "hours >= 8", data: [:total]
     ensures "total <= cost"
 
@@ -240,32 +240,31 @@ ROOM_HIRE.to_h                                          # the document, with tex
 
 - Names are symbols, and formulas and conditions are text, or a plain number or true or false.
 - An input is written by its type: `number`, `string`, `date`, `time`, `boolean` or `list`, with `default:`,
-  `optional:` and, on a number or a string, `one_of:`. A block on a `list` gives the fields of each row,
-  and a field's `default:` goes to each row that leaves it out. `input :name, :type, key: value` writes an input of any
-  other type or with any other key.
-- A step is written by its type, name first: `formula`, `rules`, `lookup`, `decide`, `run`, `repeat`, `sum`,
-  `group`, `compare` and `slice`, each taking the keys the blueprint format gives it. What a `run` or `repeat` runs, a
-  `sum` adds up and a `compare` chooses between comes second, without its key:
+  `optional:` and, on a number or a string, `one_of:`, a list of values or the column of a table that holds
+  them. A block on a `list` gives the fields of each row, and a field's `default:` goes to each row that
+  leaves it out. `input :hours, "number, default 2"` takes the text a blueprint file has instead.
+- `step` takes the step's name and the text a blueprint file has for it, a formula or a phrase:
 
   ```ruby
-  run :priced, :session_price, over: :sessions, with: {member: "member"}
-  repeat :instalments, :instalment, times: 3, position: :number
-  sum :cost, :price, of: :priced
-  group :by_period, of: :priced, by: [:period], sum: [:price]
-  compare :discount, [:member_discount, :long_hire_discount], pick: :highest
-  decide :fee, table: :fees, given: {kilograms: :weight}, hit: :first, value: :fee
-  lookup :postage, table: :postage, value: :price, band: {by: :weight, up_to: :limit}
+  step :total, "ROUND(hours * hourly, 2)"
+  step :postage, "lookup price in postage by zone, lowest up_to_kg >= weight"
+  step :fee, "decide fee in fees by weight and zone, first, default 0"
+  step :priced, "run session_price over sessions", with: {member: "member"}
+  step :instalments, "repeat instalment", times: 3, position: :number
+  step :cost, "sum price of priced"
+  step :by_period, "group priced by period, sum price"
+  step :discount, "highest of member_discount and long_hire_discount"
   ```
 
-  A `band:` finds the row with the lowest edge the value is within. With `up_to:` a value on the edge is in that row, and
-  with `below:` it is in the next one.
-
-  `step :name, :type, spec` writes a step of any other type.
-- `.when(condition, else: formula)` on any step makes it conditional.
+  What a `run`, an `update` or a `repeat` is given goes beside it: `with:`, `position:`, `carry:`, `start:`,
+  `earlier:`, `times:`, `until:` and `limit:`. With `when:` a step runs only if the condition is true, and
+  `else:` is its value if not.
+- `rules` and `slice` say more than one line does, so each has a method of its own, with `when:` and `else:`
+  too. A kind of step a licensed engine adds is a mapping: `step :name, {kind: {...}}`.
 - `requires "condition", say: "why"` refuses facts that do not meet it, in the words of `say`, and `ensures "condition"`
   fails a run whose answer breaks it.
 - `table :rates, columns: [...], rows: [[...], ...]` names the columns once, with nil for a blank cell; `table :rates, [{...}, ...]`
-  names them on each row. `function :less, "formula", takes: [:amount, :percent]` names a formula for others to call.
+  names them on each row. `function "less(amount, percent)", "formula"` names a formula for others to call.
 - `description "..."` says what a blueprint or a calculation is for.
 - `import "rates"` at the top imports a blueprint by name or path, and `import "rates", version: 3` always takes version 3.
 - `example "name", facts: {...}, expect: {...}` in a calculation is a worked example of it: the outputs those
@@ -284,9 +283,8 @@ ROOM_HIRE.to_h                                          # the document, with tex
 ### From YAML, and with rmt
 
 `rmt ruby bill.yml` writes `bill.rb` beside it, and `rmt pull bill --ruby` pulls a definition's
-versions as Ruby. The Ruby builds the same document the YAML holds, with a method for each input and
-step; one that no method can say, such as a custom step, is written with `step` or `input`, so nothing is
-lost. Comments in the YAML are not carried over. In Ruby it is
+versions as Ruby. The Ruby builds the same document the YAML holds, and an input its type's method cannot
+say is written with `input`, so nothing is lost. Comments in the YAML are not carried over. In Ruby it is
 `ReasonMeThis::Blueprint::Ruby.write(ReasonMeThis::Blueprint::Yaml.read(yaml), "bill")`.
 
 Wherever `rmt` takes a blueprint file it takes a `.rb` one: `check`, `test`, `run` and `push` run the file
@@ -305,13 +303,13 @@ and Sorbet runs with `--parser=prism --enable-experimental-rbs-comments`. Annota
 ROOM_HIRE = ReasonMeThis::Blueprint.define do
   calculation :hire do
     inputs { nummber :hours }                 # Method `nummber` does not exist on `ReasonMeThis::Blueprint::Fields`
-    lookup :hourly, table: "rates"            # Expected `Symbol` but found `String("rates")` for argument `table`
+    step :hourly, "hours * 60", position: "n"  # Expected `T.nilable(Symbol)` but found `String("n")`
   end
 end #: ReasonMeThis::Blueprint
 ```
 
 Sorbet checks the shape: the methods, their keys and the kinds of value they take. It does not read a
-formula or know which names exist; that stays with the service or the engine.
+formula or a phrase, or know which names exist; `rmt check` does, and so do the service and the engine.
 
 ## Schema
 

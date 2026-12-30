@@ -15,14 +15,25 @@ module ReasonMeThis
         end
       end
 
-      # Reads a blueprint file's document as the engine does: decimals exactly, dates as dates, and every key as text,
-      # so that on, yes and no are names and never true or false.
+      WORDS = /\A(y|yes|n|no|on|off)\z/i
+
+      # Reads a blueprint file's document as the engine does: decimals exactly, dates as dates, every key as text, and on, yes
+      # and no as names anywhere but in a table.
       def self.read(yaml)
         tree = Psych.parse(yaml) or return
         tree.grep(Psych::Nodes::Mapping).each { |mapping| mapping.children.each_slice(2) { |key, _held| key.quoted = true if key.scalar? } }
+        names(tree.root).each { |word| word.quoted = true }
         loader = Psych::ClassLoader::Restricted.new(%w[Date Time], [])
         Psych::Visitors::ToRuby.new(Exact.new(loader), loader).accept(tree)
       end
+
+      def self.names(root)
+        return [] unless root.mapping?
+
+        parts = root.children.each_slice(2).reject { |key, _held| key.value == 'tables' }
+        parts.flat_map { |_key, held| held.grep(Psych::Nodes::Scalar) }.select { |word| word.plain && WORDS.match?(word.value) }
+      end
+      private_class_method :names
 
       def self.write(document)
         tree = create

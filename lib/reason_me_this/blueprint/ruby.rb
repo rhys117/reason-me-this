@@ -1,11 +1,13 @@
 require 'bigdecimal'
 require 'date'
 require 'time'
+require 'reason_me_this/blueprint/declared'
+require 'reason_me_this/blueprint/yaml'
 
 module ReasonMeThis
   class Blueprint
     # Writes a blueprint's document as the Ruby that builds it, so that a blueprint kept as YAML can be kept as Ruby.
-    # What a method of the blueprint cannot say is written with step or input, which take anything.
+    # An input or a step the methods for its kind cannot say is written with input or step, which take what the YAML has.
     class Ruby
       class Unwritable < Error
       end
@@ -18,6 +20,7 @@ module ReasonMeThis
       CONDITION = -> (held) { held.is_a?(String) || [true, false].include?(held) }
       FORMULAS = -> (held) { held.is_a?(Hash) && held.values.all?(&FORMULA) }
       TEXT = -> (held) { held.is_a?(String) }
+      COUNT = -> (held) { held.is_a?(Integer) }
       ANYTHING = -> (held) { !held.nil? }
       SYMBOLS = [NAME, NAMES, NAME_LIST].freeze
 
@@ -25,40 +28,16 @@ module ReasonMeThis
                   Time => -> (held) { "Time.iso8601('#{held.iso8601}')" },
                   Date => -> (held) { "Date.new(#{held.year}, #{held.month}, #{held.day})" }}.freeze
 
-      def self.fits?(shape, spec)
-        shape && spec.is_a?(Hash) && ([*shape[:first], *shape[:needs]] - spec.keys).empty? &&
-          spec.all? { |key, held| shape[:keys].key?(key) && shape[:keys][key].call(held) }
-      end
-
-      RULE = {needs: [:name, :when], keys: {name: NAME, when: CONDITION, value: FORMULA}}.freeze
-      RULES = {needs: [:pick, :rules],
-               keys: {pick: NAME, otherwise: FORMULA,
-                      rules: -> (held) {
-                        held.is_a?(Array) && held.any? && held.all? do |rule|
-                          rule.is_a?(Hash) && fits?(RULE, rule.transform_keys(&:to_sym))
-                        end
-                      }}}.freeze
-
-      ROWS = {with: FORMULAS, position: NAME, carry: NAMES, start: FORMULAS, earlier: NAME}.freeze
-
-      # What each step's method takes: the keys it puts first without their names, the keys it always writes, and
-      # every key with what its value must be to be written that way.
-      STEPS = {
-        formula: {first: [:formula], keys: {formula: FORMULA}},
-        lookup: {needs: [:table, :where], keys: {table: NAME, where: NAMES, value: NAME, on: NAME, band: NAMES, default: FORMULA}},
-        decide: {needs: [:table, :given, :hit], keys: {table: NAME, given: NAMES, hit: NAME, value: NAME, default: FORMULA}},
-        run: {first: [:calculation], keys: {calculation: NAME, over: NAME, **ROWS, update: -> (held) { held == true }}},
-        repeat: {first: [:calculation],
-                 keys: {calculation: NAME, times: -> (held) { held.is_a?(String) || held.is_a?(Integer) }, until: NAME, limit: Integer.method(:===), **ROWS}},
-        sum: {first: [:output], needs: [:of], keys: {output: NAME, of: NAME}},
-        group: {needs: [:of, :by], keys: {of: NAME, by: NAME_LIST, sum: NAME_LIST}},
-        compare: {first: [:steps], needs: [:pick], keys: {steps: NAME_LIST, pick: NAME}},
-        slice: {keys: {from: TEXT, to: TEXT, over: NAME, without: ANYTHING, at_hours: -> (held) { held.is_a?(String) || NAME_LIST.call(held.map(&:to_s)) },
-                       at_times: TEXT, within: ANYTHING, after: ANYTHING}}
-      }.freeze
-
-      TYPES = {number: [:default, :optional, :one_of], string: [:default, :optional, :one_of], date: [:default, :optional],
-               time: [:default, :optional], boolean: [:default, :optional], list: [:default, :optional, :of]}.freeze
+      # What each method takes as keywords, and what each must hold to be written that way.
+      CONDITIONS = {when: TEXT, else: FORMULA}.freeze
+      BESIDE = {with: FORMULAS, position: NAME, carry: NAMES, start: FORMULAS, earlier: NAME,
+                times: -> (held) { TEXT.call(held) || COUNT.call(held) }, until: NAME, limit: COUNT, **CONDITIONS}.freeze
+      SLICE = {from: TEXT, to: TEXT, over: NAME, without: ANYTHING,
+               at_hours: -> (held) { TEXT.call(held) || (held.is_a?(Array) && held.all?(Integer)) }, at_times: TEXT, within: ANYTHING, after: ANYTHING}.freeze
+      CHOICE = {pick: NAME, otherwise: FORMULA, **CONDITIONS}.freeze
+      RULE = {when: CONDITION, value: FORMULA}.freeze
+      INPUT = [:default, :optional].freeze
+      TYPES = {number: [*INPUT, :one_of], string: [*INPUT, :one_of], date: INPUT, time: INPUT, boolean: INPUT, list: INPUT}.freeze
 
       def self.write(document, name) = new(document).write(name)
 
@@ -99,10 +78,11 @@ module ReasonMeThis
       def rows(rows) = "[\n#{indent(rows.map { |row| "#{literal(row)}," }.join("\n"))}\n]"
 
       def functions
-        @document.fetch('functions', {}).map do |name, function|
-          unknown(function, %w[description takes formula], "function #{name}")
-          keys = {takes: symbols(function['takes']), description: function['description'] && literal(function['description'])}.compact
-          "function #{arguments([symbol(name), literal(function['formula'].to_s)], keys)}"
+        @document.fetch('functions', {}).map do |signature, function|
+          function = {'value' => function} unless function.is_a?(Hash)
+          unknown(function, %w[description value], "function #{signature}")
+          described = function.slice('description').transform_values { |text| literal(text) }
+          "function #{arguments([literal(signature), literal(function['value'].to_s)], described)}"
         end
       end
 
@@ -117,79 +97,78 @@ module ReasonMeThis
           description(calculation),
           ("inputs do\n#{indent(fields(inputs))}\nend" if inputs.any?),
           contracts(calculation, 'requires'),
-          calculation.fetch('steps', []).map { |step| step(step) }.join("\n"),
-          [*outputs(calculation['outputs'] || []), *calculation.fetch('events', []).map { |event| event(event) }].join("\n"),
+          mapping(calculation, 'steps', name).map { |step, held| step(step, held) }.join("\n"),
+          [*outputs(calculation['outputs'] || []), *mapping(calculation, 'events', name).map { |event, held| event(event, held) }].join("\n"),
           contracts(calculation, 'ensures')
         ]
         "calculation #{symbol(name)} do\n#{indent(parts.compact.reject(&:empty?).join("\n\n"))}\nend"
       end
 
+      def mapping(calculation, part, name)
+        held = calculation.fetch(part, {})
+        held.is_a?(Hash) ? held : raise(Unwritable.new("#{part} of #{name} should be a mapping of each name to what it is"))
+      end
+
       def contracts(calculation, kind)
         calculation.fetch(kind, []).map do |contract|
-          unknown(contract, %w[that say], kind)
-          "#{kind} #{arguments([literal(contract['that'].to_s)], contract.slice('say').transform_values { |said| literal(said) })}"
+          said, condition = contract.is_a?(Hash) ? contract.first : [nil, contract]
+          "#{kind} #{arguments([literal(condition.to_s)], said ? {say: literal(said)} : {})}"
         end.join("\n")
       end
 
       def fields(fields) = fields.map { |name, field| field(name, field) }.join("\n")
 
       def field(name, field)
-        type = field['type'].to_s.to_sym
-        keys = field.except('type').transform_keys(&:to_sym)
-        return "input #{arguments([symbol(name), symbol(type)], keys.transform_values { |held| literal(held) })}" unless typed?(type, keys)
+        field = {'type' => field} unless field.is_a?(Hash)
+        unknown(field, %w[type of], "input #{name}")
+        type, keys = Declared.read(field['type'])
+        typed = type && (keys.keys - TYPES.fetch(type, [])).empty? && TYPES.key?(type)
+        return "input #{symbol(name)}, #{literal(field['type'])}" unless typed
 
-        rows = keys.delete(:of)
-        call = "#{type} #{arguments([symbol(name)], keys.to_h { |key, held| [key, key == :one_of ? words(held) : literal(held)] })}"
-        rows ? "#{call} do\n#{indent(fields(rows))}\nend" : call
+        call = "#{type} #{arguments([symbol(name)], keys.transform_values { |held| literal(held) })}"
+        field['of'] ? "#{call} do\n#{indent(fields(field['of']))}\nend" : call
       end
 
-      def typed?(type, keys)
-        TYPES.key?(type) && (keys.keys - TYPES[type]).empty? && keys[:optional] != false && (!keys.key?(:default) || !keys[:default].nil?) &&
-          (!keys.key?(:of) || rows?(keys[:of]))
+      def step(name, held)
+        return "step #{symbol(name)}, #{literal(held)}" unless held.is_a?(Hash)
+
+        parts = held.transform_keys(&:to_sym)
+        rules(name, parts) || slice(name, parts) || passing(name, parts) || "step #{symbol(name)}, #{literal(held)}"
       end
 
-      def rows?(fields) = fields.is_a?(Hash) && fields.any? && fields.values.all?(Hash)
-
-      def words(one_of) = NAMES.call(one_of) ? symbols(one_of) : literal(one_of)
-
-      def step(step)
-        name = step['name']
-        types = step.keys - %w[name when else]
-        raise Unwritable.new("step #{name} has #{types.join(', ')}; a step has one step type") unless types.size == 1
-        raise Unwritable.new("step #{name} has else but no when") if step.key?('else') && !step.key?('when')
-
-        method, taken, block = call(name, types.first.to_sym, step[types.first])
-        return ["#{method} #{taken}", block].compact.join(' ') unless step.key?('when')
-
-        "#{method}(#{taken})#{" #{block}" if block}.when(#{arguments([literal(step['when'])], step.slice('else').transform_values { |held| literal(held) })})"
+      def passing(name, parts)
+        value = parts[:value]
+        beside = parts.except(:value)
+        "step #{arguments([symbol(name), literal(value)], keywords(BESIDE, beside))}" if FORMULA.call(value) && fits?(BESIDE, beside)
       end
 
-      def call(name, type, spec)
-        spec = type == :formula ? {formula: spec} : keyed(spec)
-        return rules(name, spec) if type == :rules && Ruby.fits?(RULES, spec)
-        return written_by_type(name, type, spec) if Ruby.fits?(STEPS[type], spec)
+      def slice(name, parts)
+        slice = parts[:slice]
+        conditions = parts.except(:slice)
+        return unless slice.is_a?(Hash) && fits?(CONDITIONS, conditions)
 
-        [:step, [symbol(name), symbol(type), literal(type == :formula ? spec[:formula] : spec)].join(', '), nil]
+        slice = slice.transform_keys(&:to_sym)
+        "slice #{arguments([symbol(name)], {**keywords(SLICE, slice), **keywords(CONDITIONS, conditions)})}" if fits?(SLICE, slice)
       end
 
-      def keyed(spec) = spec.is_a?(Hash) ? spec.transform_keys(&:to_sym) : spec
-
-      def written_by_type(name, type, spec)
-        shape = STEPS[type]
-        first = shape.fetch(:first, [])
-        [type, arguments([symbol(name), *first.map { |key| written(shape, key, spec[key]) }],
-                         spec.except(*first).to_h { |key, held| [key, written(shape, key, held)] }), nil]
+      def rules(name, parts)
+        choice = parts.except(:rules)
+        rules = choices(parts[:rules]) if choice.key?(:pick) && fits?(CHOICE, choice)
+        "rules #{arguments([symbol(name)], keywords(CHOICE, choice))} do\n#{indent(rules.join("\n"))}\nend" if rules
       end
 
-      def written(shape, key, held) = SYMBOLS.include?(shape[:keys][key]) ? symbols(held) : literal(held)
-
-      def rules(name, spec)
-        keys = {pick: symbol(spec[:pick]), **spec.slice(:otherwise).transform_values { |held| literal(held) }}
-        rules = spec[:rules].map do |rule|
-          "rule #{arguments([symbol(rule['name']), literal(rule['when'])], rule.slice('value').transform_values { |held| literal(held) })}"
-        end
-        [:rules, arguments([symbol(name)], keys), "do\n#{indent(rules.join("\n"))}\nend"]
+      def choices(rules)
+        written = rules.map { |name, rule| choice(name, rule.is_a?(Hash) ? rule.transform_keys(&:to_sym) : {when: rule}) } if rules.is_a?(Hash)
+        written if written&.all?
       end
+
+      def choice(name, rule)
+        "rule #{arguments([symbol(name), literal(rule[:when])], keywords(RULE, rule.except(:when)))}" if rule.key?(:when) && fits?(RULE, rule)
+      end
+
+      def fits?(shape, held) = held.all? { |key, value| shape.key?(key) && shape[key].call(value) }
+
+      def keywords(shape, held) = held.to_h { |key, value| [key, SYMBOLS.include?(shape[key]) ? symbols(value) : literal(value)] }
 
       def outputs(outputs)
         outputs.chunk_while { |earlier, later| earlier.is_a?(String) && later.is_a?(String) }.flat_map do |run|
@@ -198,15 +177,20 @@ module ReasonMeThis
       end
 
       def output(output)
-        unknown(output, %w[name type optional], "output #{output.is_a?(Hash) ? output['name'] : output.inspect}")
-        "output #{arguments([symbol(output['name'])], {type: output['type'] && symbol(output['type']), optional: output['optional']}.compact)}"
+        name, written = output.first
+        unknown(output, [name], "output #{name}")
+        type, keys = Declared.read(written)
+        raise Unwritable.new("output #{name} should be its type, and optional if it may be blank") unless type && (keys.keys - [:optional]).empty?
+
+        "output #{arguments([symbol(name), symbol(type)], keys)}"
       end
 
-      def event(event)
-        unknown(event, %w[name when data], "event #{event['name']}")
-        raise Unwritable.new("event #{event['name']} needs when, the condition that sets it off") unless event['when'].is_a?(String)
+      def event(name, event)
+        event = {'when' => event} unless event.is_a?(Hash)
+        unknown(event, %w[when data], "event #{name}")
+        raise Unwritable.new("event #{name} needs when, the condition that sets it off") unless event['when'].is_a?(String)
 
-        "event #{arguments([symbol(event['name']), literal(event['when'])], event.slice('data').transform_values { |names| symbols(names) })}"
+        "event #{arguments([symbol(name), literal(event['when'])], event.slice('data').transform_values { |names| symbols(names) })}"
       end
 
       def unknown(held, keys, named)

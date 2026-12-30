@@ -23,11 +23,11 @@ RSpec.describe ReasonMeThis::Blueprint::Ruby do
             date :booked_on, optional: true
           end
 
-          formula :cost, 'hours * hourly'
-          formula :total, 'ROUND(cost, 2)'
+          step :cost, 'hours * hourly'
+          step :total, 'ROUND(cost, 2)'
 
           outputs :total
-          output :booked_on, optional: true
+          output :booked_on, :date, optional: true
           event :long_hire, 'hours > 8', data: [:total]
         end
 
@@ -36,7 +36,7 @@ RSpec.describe ReasonMeThis::Blueprint::Ruby do
             number :total
           end
 
-          formula :due, 'ROUND(total / total * total * 0.2, 2)'
+          step :due, 'ROUND(total / total * total * 0.2, 2)'
 
           outputs :due
         end
@@ -49,15 +49,17 @@ RSpec.describe ReasonMeThis::Blueprint::Ruby do
     ruby = described_class.write(VENUE_HIRE.to_h, 'venue_hire')
 
     expect(ruby).to include("rules :loyalty, pick: :highest, otherwise: 0 do\n      rule :club, 'members >= 50', value: 15",
-                            "formula(:deposit, 'ROUND(total * 0.2, 2)').when('NOT(deposit_paid)', else: 0)",
-                            'lookup :period, table: :periods, where: {}, value: :period, band: {by: :hour, below: :until}',
-                            "number :overtime_loading, default: BigDecimal('1.5')",
+                            "step :deposit, 'ROUND(total * 0.2, 2)', when: 'NOT(deposit_paid)', else: 0",
+                            "step :period, 'lookup period in periods, lowest until > hour'",
+                            "step :instalments, 'repeat instalment', with: {total: 'total'}, position: :number, times: 3",
+                            "slice :pieces, over: :sessions, without: 'breaks', at_hours: [0, 7, 18, 21]",
+                            "number :overtime_loading, default: BigDecimal('1.5')", "string :usual_period, one_of: 'rates.period', default: 'daytime'",
                             "{members: '>= 10', day: ['sat', 'sun'], discount: 5},")
-    expect(ruby).not_to match(/^\s+(step|input) /)
+    expect(ruby).not_to match(/^\s+input /)
     expect(built(ruby).to_h).to eq(VENUE_HIRE.to_h)
   end
 
-  it 'writes what no method says with step and input, and still builds the same document' do
+  it 'writes what no method says as the text or the mapping the file has, and still builds the same document' do
     document = read(<<~YAML)
       imports: [rates, fees, tariff@3, levy@draft]
       tables:
@@ -66,25 +68,31 @@ RSpec.describe ReasonMeThis::Blueprint::Ruby do
       calculations:
         hire:
           inputs:
-            fee: {type: money, label: Fee}
-            day: {type: date, one_of: [mon]}
-            hours: {type: number, optional: false}
+            fee: money, optional
+            day: date, one of 2026-07-01 | 2026-07-02
+            start: date, default 2026-07-01
+            size: string, one of "small, low" | large
+            breaks: list, default none
+            extras: {type: 'list, default [{item: "chair"}]', of: {item: string}}
           steps:
-            - {name: banded, band: {by: hours, of: rates}}
-            - {name: rate, lookup: {table: rates, where: {from: 5}}}
-            - {name: tier, rules: {pick: first, rules: [{name: low, when: hours < 2, value: 1, note: short}]}}
-            - {name: total, formula: hours * 61.5, when: hours > 0}
+            banded: {band: {by: hours, of: rates}, when: day}
+            tier: {pick: first, rules: {low: {when: hours < 2, value: 1, note: short}}}
+            switched: on
+            total: {value: hours * 61.5, when: hours > 0}
           outputs: [total]
+          events: {long: total > 8}
     YAML
 
     ruby = described_class.write(document, '3 rooms')
 
     expect(ruby).to include('BLUEPRINT_3_ROOMS = ', "import 'rates', 'fees'\n  import 'tariff', version: 3\n  import 'levy', version: 'draft'\n",
                             %({from: Date.new(2026, 7, 1), "per hour": BigDecimal('61.5'), on: true, note: "it's late"},),
-                            "input :fee, :money, label: 'Fee'", "input :day, :date, one_of: ['mon']", 'input :hours, :number, optional: false',
-                            "step :banded, :band, {by: 'hours', of: 'rates'}", "step :rate, :lookup, {table: 'rates', where: {from: 5}}",
-                            "step :tier, :rules, {pick: 'first', rules: [{name: 'low', when: 'hours < 2', value: 1, note: 'short'}]}",
-                            "formula(:total, 'hours * 61.5').when('hours > 0')")
+                            "input :fee, 'money, optional'", "input :day, 'date, one of 2026-07-01 | 2026-07-02'",
+                            'date :start, default: Date.new(2026, 7, 1)', "string :size, one_of: ['small, low', 'large']", 'list :breaks, default: []',
+                            "list :extras, default: [{item: 'chair'}] do",
+                            "step :banded, {band: {by: 'hours', of: 'rates'}, when: 'day'}", "step :switched, 'on'",
+                            "step :tier, {pick: 'first', rules: {low: {when: 'hours < 2', value: 1, note: 'short'}}}",
+                            "step :total, 'hours * 61.5', when: 'hours > 0'", "event :long, 'total > 8'")
     expect(built(ruby).to_h).to eq(document)
   end
 
@@ -98,17 +106,18 @@ RSpec.describe ReasonMeThis::Blueprint::Ruby do
             - [day, 60, ~]
             - [late, 99.5, after ten]
       functions:
-        between: {description: Part of the way, takes: [low, high, share], formula: low + share * (high - low)}
+        between(low, high, share): {description: Part of the way, value: low + share * (high - low)}
+        halved(amount): amount / 2
       calculations:
         hire:
           description: One hire.
-          inputs: {share: {type: number}}
+          inputs: {share: number}
           requires:
-            - {that: share <= 1, say: a share is at most 1}
-            - {that: share >= 0}
-          steps: [{name: cost, formula: 'between(60, 99.5, share)'}]
+            - a share is at most 1: share <= 1
+            - share >= 0
+          steps: {cost: 'between(60, 99.5, share)'}
           outputs: [cost]
-          ensures: [{that: cost > 0}]
+          ensures: [cost > 0]
     YAML
 
     ruby = described_class.write(document, 'hire')
@@ -116,17 +125,20 @@ RSpec.describe ReasonMeThis::Blueprint::Ruby do
     expect(ruby).to include("description 'What a hire costs.'",
                             'table :rates, columns: [:period, :hourly, :note], rows: [',
                             "['day', 60, nil],\n    ['late', BigDecimal('99.5'), 'after ten'],\n  ]",
-                            "function :between, 'low + share * (high - low)', takes: [:low, :high, :share], description: 'Part of the way'",
+                            "function 'between(low, high, share)', 'low + share * (high - low)', description: 'Part of the way'",
+                            "function 'halved(amount)', 'amount / 2'",
                             "requires 'share <= 1', say: 'a share is at most 1'\n    requires 'share >= 0'", "ensures 'cost > 0'")
     expect(built(ruby).to_h).to eq(document)
     expect(read(built(ruby).yaml)).to eq(document)
   end
 
   it 'says what cannot be written in Ruby' do
-    expect { described_class.write(read('calculations: {hire: {steps: [{name: total, formula: 1, note: x}], outputs: [total]}}'), 'hire') }.
-      to raise_error(described_class::Unwritable, 'step total has formula, note; a step has one step type')
-    expect { described_class.write(read("version: 2\ncalculations: {}"), 'hire') }.
-      to raise_error(described_class::Unwritable,
-'a blueprint has version, which cannot be written in Ruby; it takes description, imports, tables, functions, calculations')
+    refused = {'calculations: {hire: {steps: {}, events: {late: {data: [total]}}}}' => 'event late needs when, the condition that sets it off',
+               'calculations: {hire: {steps: {}, outputs: [{due: date, note: late}]}}' => 'output due has note, which cannot be written in Ruby',
+               'calculations: {hire: {steps: {}, outputs: [{due: "date, default 1"}]}}' => 'output due should be its type, and optional if it may be blank',
+               'calculations: {hire: {steps: [{name: total, formula: 1}]}}' => 'steps of hire should be a mapping',
+               "version: 2\ncalculations: {}" => 'a blueprint has version, which cannot be written in Ruby'}
+
+    refused.each { |yaml, said| expect { described_class.write(read(yaml), 'hire') }.to raise_error(described_class::Unwritable, include(said)) }
   end
 end
