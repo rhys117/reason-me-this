@@ -100,6 +100,10 @@ module ReasonMeThis
          `--on DATE` runs the version in effect that day. `rmt schema NAME` prints the JSON Schemas of its facts
          and outputs, for a validator.
 
+      An app may keep its blueprints in its own code instead, a file for each version in `config/blueprints/NAME`. There,
+      `rmt next NAME` starts the next version for you to edit, `rmt plan` says what it changes and what would stop it, and
+      `rmt apply` publishes it. Never edit a version that is published: a change is always a new file.
+
       Every command prints JSON to standard output when it is not a terminal, which is how an agent runs it,
       and text at a terminal; `--json` or `--text` chooses either way. Exit codes: 0 success, 1 a run failed
       or the service has no such definition or version, 2 the blueprint has problems, 3 a case failed,
