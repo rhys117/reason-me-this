@@ -29,7 +29,7 @@ module ReasonMeThis
     def reason!(name, args)
       recipe = self.class.reasoned.fetch(name)
       facts = instance_exec(*args, &recipe.facts)
-      explained = reason_me_this_client.explain(recipe.blueprint, facts, version: recipe.version, calculation: recipe.calculation)
+      explained = reason_me_this_client.explain(recipe.blueprint, facts, **chosen(recipe, args))
       transactionally do
         recipe.savings.each { |saving| saving.apply(self, explained) }
         save! if respond_to?(:save!)
@@ -49,7 +49,11 @@ module ReasonMeThis
     end
 
     def reasoning(recipe, call, args)
-      reason_me_this_client.public_send(call, recipe.blueprint, instance_exec(*args, &recipe.facts), version: recipe.version, calculation: recipe.calculation)
+      reason_me_this_client.public_send(call, recipe.blueprint, instance_exec(*args, &recipe.facts), **chosen(recipe, args))
+    end
+
+    def chosen(recipe, args)
+      {version: instance_exec(*args, &recipe.version), on: instance_exec(*args, &recipe.as_of), calculation: recipe.calculation}
     end
 
     def keep_receipt(recipe, name, facts, explained)

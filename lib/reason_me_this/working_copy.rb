@@ -31,7 +31,7 @@ module ReasonMeThis
       begun.max_by { |version| [version.day.to_s, version.number] } || of(name).min_by { |version| [version.day, version.number] }
     end
 
-    def include?(name, number = nil) = of(name).any? { |version| number.nil? || version.number == number }
+    def include?(name, number = nil) = of(name).any? { |version| number.nil? || version.number.to_s == number.to_s }
 
     def path(name, number, day, type) = File.join(@folder, name, "#{["v#{number}", *day].join('-')}#{type}")
 

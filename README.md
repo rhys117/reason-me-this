@@ -384,6 +384,41 @@ round.result!            # run with every step, then save, in one transaction, t
 
 `facts` runs on the record and takes the method's arguments: `facts { |year| ... }` makes `rep.statement(2026)`.
 
+### Which version it runs
+
+A reasoning runs the version in force today, unless you choose another in one of these ways:
+
+| Declaration | Runs |
+| --- | --- |
+| `as_of { hired_on }` | the version in force on that day, and the same day's version of everything it imports. Today's when the day is `nil` |
+| `version { rules_version }` | the version this record names, or today's when it is `nil` |
+| `reasons :quote, with: "hall_hire", version: 3` | version 3, for every record |
+
+Use `as_of` for anything with a date of its own, so a booking for June keeps June's rules whenever it is worked out:
+
+```ruby
+reasons :quote, with: "hall_hire" do
+  as_of { hired_on }
+  facts { {hours:, member: customer.member?} }
+  saves total: "total"
+end
+```
+
+Use `version` with a block to keep a record on the version it was first worked out with, such as a quote a customer has
+accepted. Save the number into an integer column:
+
+```ruby
+reasons :quote, with: "hall_hire" do
+  version { rules_version }
+  facts { {hours:, member: customer.member?} }
+  saves total: "total", rules_version: ->(explained) { explained.version }
+end
+```
+
+A version fixes that blueprint alone: what it imports is still taken as of today, unless the import gives a version too
+(`import "rates", version: 3`). The blocks run on the record and take the method's arguments, as `facts` does. A shipped
+blueprint, or a local one without versions, has no number to save.
+
 ### What `!` saves
 
 | Declaration | Writes |
