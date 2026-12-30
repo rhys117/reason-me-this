@@ -21,7 +21,7 @@ RSpec.describe ReasonMeThis::WorkingCopy do
 
     expect(copy.blueprints).to eq([{name: 'hire', version: 2, effective_from: '2026-07-01', yaml: 'now', cases: 'cases'},
                                    {name: 'hire', version: 10, effective_from: '2027-07-01', yaml: 'later'}, {name: 'rates', version: 1, yaml: 'rates'}])
-    expect([copy.include?('hire'), copy.include?('hire', 2), copy.include?('hire', 3), copy.include?('fee')]).to eq([true, true, false, false])
+    expect([copy.include?('hire'), copy.include?('hire', '2'), copy.include?('hire', 3), copy.include?('fee')]).to eq([true, true, false, false])
   end
 
   it 'builds a Ruby one, with the examples it gives unless a cases file is named for it' do
