@@ -9,6 +9,7 @@ module ReasonMeThis
   class InvalidSignature < Error; end
   class EngineMissing < Error; end
   class Unsupported < Error; end
+  class Unreadable < Error; end
 
   class Refused < Error
     attr_reader :report

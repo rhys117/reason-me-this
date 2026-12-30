@@ -30,7 +30,7 @@ echo '{"plan": "flat_rate"}' | rmt run bill --on 2026-07-01
 rmt schema bill --calculation bill           # JSON Schemas of its facts and outputs
 rmt run electricity_bill --facts facts.json  # a shipped blueprint, by name
 rmt ruby bill.yml                            # write bill.rb, the same blueprint in Ruby
-rmt pull bill --ruby                         # bill/blueprint.rb in place of blueprint.yml
+rmt pull bill --ruby                         # its published versions, as config/blueprints/bill/v1.rb and so on
 rmt check bill.rb && rmt push bill bill.rb   # a .rb file is run and sent as the YAML it builds
 rmt test bill.rb                             # with the examples it gives as its cases
 ```
@@ -48,6 +48,46 @@ the version in effect that day. `rmt publish` takes `--effective-from YYYY-MM-DD
 `--no-live`, which keeps the live version live so the new one waits. It goes ahead even when a definition that imports
 this one would stop passing, and says how it fails; `--no-break-dependents` refuses instead. `rmt schema` prints JSON even at a
 terminal.
+
+### Blueprints in your app's code
+
+Keep an app's blueprints beside the code that uses them, change them in the same pull request, and publish them when it is
+merged. Each version is a file of its own, in a folder named for the blueprint:
+
+```
+config/blueprints/
+  hall_hire/
+    v1.rb                  # in Ruby, or in YAML as v1.yml
+    v1.cases.yml           # its examples, unless the Ruby gives them
+    v2-2026-07-01.rb       # takes over on 1 July 2026
+    v3-2026-07-01.rb       # corrects v2 the same day: the higher number wins
+```
+
+The number is the version's name, the same in your code, in every workspace you publish to and in a local engine. The day
+only says when it starts, at midnight UTC on the service. Version 1 may leave its day out, and is then in force before every
+other.
+
+```sh
+rmt next hall_hire     # copy the version in force today, or --from DATE, as the next one, and edit that
+rmt plan               # what is new, what it changes, and what would stop it
+rmt apply              # publish what is new, all of it or none
+```
+
+`plan` publishes nothing. It says how a new version's text and answers differ from the one it takes over from, whether its
+examples pass, and which other definitions would stop passing. The blueprints are checked together, each with the others as
+they will be on the day it takes effect. An example with `on: 2027-06-30` runs as of that day.
+
+- A version's rules and its day cannot change once it is published, so every change is a new file. Its examples can.
+- Take a version's file out, as a revert does, and it is retired: the one before it runs again. Put it back and it is brought
+  back. Its number is not used again.
+- Both commands exit 2 when a new version has a problem or a failing example, when a published one has been edited, or when
+  somebody has published on the service by hand since. Bring that into your code with `rmt pull hall_hire` (`--draft` for a
+  draft that was never published), or throw it away with `rmt apply --overwrite`.
+- `--no-break-dependents` also refuses when a definition it does not publish would stop passing.
+
+Each version keeps the commit it came from, as `git describe` gives it; name it yourself with `--revision` where there is no
+checkout. `--in DIR` reads another folder. In CI, plan on a pull request with a key that has `definitions:draft`, and
+apply on the main branch with one that has `definitions:publish`, one workspace and key for each environment.
 
 ## Configure
 
@@ -180,7 +220,7 @@ end
 
 ReasonMeThis.prove(ROOM_HIRE)                           # raises Rejected while it has problems or an example fails
 ReasonMeThis.push("room_hire", yaml: ROOM_HIRE.yaml, cases: ROOM_HIRE.cases_yaml)    # to the service
-File.write("config/blueprints/room_hire/blueprint.yml", ROOM_HIRE.yaml)    # or for a local engine
+File.write("config/blueprints/room_hire/v1.yml", ROOM_HIRE.yaml)    # or for a local engine
 ROOM_HIRE.to_h                                          # the document, with text keys
 ```
 
@@ -229,8 +269,8 @@ ROOM_HIRE.to_h                                          # the document, with tex
 
 ### From YAML, and with rmt
 
-`rmt ruby bill.yml` writes `bill.rb` beside it, and `rmt pull bill --ruby` pulls a definition as
-`bill/blueprint.rb`. The Ruby builds the same document the YAML holds, with a method for each input and
+`rmt ruby bill.yml` writes `bill.rb` beside it, and `rmt pull bill --ruby` pulls a definition's
+versions as Ruby. The Ruby builds the same document the YAML holds, with a method for each input and
 step; one that no method can say, such as a custom step, is written with `step` or `input`, so nothing is
 lost. Comments in the YAML are not carried over. In Ruby it is
 `ReasonMeThis::Blueprint::Ruby.write(ReasonMeThis::Blueprint::Yaml.read(yaml), "bill")`.
@@ -474,7 +514,7 @@ blueprint files in your own process: no URL, no key, and nothing sent anywhere.
 ```ruby
 ReasonMeThis.configure do |config|
   config.engine = :rust                    # the engine on its native calculator
-  config.blueprints = "config/blueprints"  # config/blueprints/hall_hire/blueprint.yml, as rmt pull writes it
+  config.blueprints = "config/blueprints"  # config/blueprints/hall_hire/v1.yml and so on
   config.native_loop = false               # only to turn the engine's native loop off; leave it out otherwise
 end
 
@@ -511,32 +551,23 @@ service, and an engine that has no native loop, take no notice of either setting
   a shipped blueprint, refuse `version:` and a pinned name such as `"bill@3"` with `InvalidRequest` rather
   than ignore them, and an explanation's `version` is `"local"`. It takes `on:`, which chooses the versions
   of what it imports.
-- A blueprint kept in versions has `NAME/versions.yml` beside a folder for each version: `NAME/v1/blueprint.yml`,
-  `NAME/v2/blueprint.yml` and so on, each with its own `cases.yml` if you keep one. `versions.yml` lists every
-  version, with the day it takes effect and a note if you like:
-
-  ```yaml
-  - version: 1
-    note: As first written
-  - version: 2
-    effective_from: 2026-07-01
-  ```
-
+- A blueprint kept in versions has a file for each, in YAML or Ruby, laid out as [in your app's code](#blueprints-in-your-apps-code):
+  `NAME/v1.yml`, `NAME/v2-2026-07-01.rb` and so on. `rmt next` starts the next one, and needs no service.
 - `version: 2` or `"bill@2"` runs version 2. `on:` runs the version in force that day: the one with the
-  latest `effective_from` on or before it, and of two that take effect the same day, the higher number. A
-  version with no `effective_from` is in force before every dated one. Given neither, or `version: "latest"`,
+  latest day in its name on or before it, and of two that take effect the same day, the higher number. A
+  version whose name gives no day is in force before every dated one. Given neither, or `version: "latest"`,
   a run takes the version in force today. An explanation and a schema give the number of the version that ran.
-- A version number `versions.yml` does not list, or `"draft"`, or a day before every version takes effect, is
-  `NotFound`. Both `version:` and `on:` is `InvalidRequest`, as on the service. A `versions.yml` with problems
-  refuses every run of its blueprint with `InvalidFacts`, listing them.
-- `definitions` and `definition` list the versions as the service does. Every version listed counts as
+- A version number the folder does not have, or `"draft"`, or a day before every version takes effect, is
+  `NotFound`. Both `version:` and `on:` is `InvalidRequest`, as on the service. A misnamed file
+  refuses every run of its blueprint with `InvalidFacts`, naming it.
+- `definitions` and `definition` list the versions as the service does. Every version in the folder counts as
   published and none is retired, so `published_version` is the highest number and `live_version` the one in
   force today. `definition` shows the blueprint and cases of the highest version.
 - An `imports:` entry names a blueprint in the folder, or else one the engine ships. `rates@3` pins version 3.
   `rates` takes the version in force on the day the run is for, and through every import below it, or today
   when the run names no day. A blueprint run by `version:` alone imports as of today. An explanation's
   `imports` and a schema's `"imports"` give the version each blueprint imported by name ran at, through every
-  import, such as `{rates: 1, tariff: "local"}`. A case in `cases.yml` with `on: 2026-06-30` runs on that day.
+  import, such as `{rates: 1, tariff: "local"}`. An example with `on: 2026-06-30` runs on that day.
 - `push` and `publish` raise `ReasonMeThis::Unsupported`: edit the files, and use the service to publish.
 - A blueprint is read and checked on its first run and kept. It is read again when the day turns and, unless
   the engine is told the folder will not change (see the engine's own README), when a file in the folder is

@@ -1,3 +1,5 @@
+require 'reason_me_this/cli/output/release_text'
+
 module ReasonMeThis
   class CLI
     module Output
@@ -19,6 +21,8 @@ module ReasonMeThis
       end
 
       class Text
+        include ReleaseText
+
         def initialize(out, colour:)
           @out = out
           @colour = colour
@@ -56,9 +60,9 @@ module ReasonMeThis
         def problems(answer)
           listed = answer[:details] || answer[:problems].map { |problem| {problem:} }
           heading = if listed.empty?
-                      pass('No problems')
+                      tick('No problems')
                     else
-                      fail("#{listed.size} #{listed.size == 1 ? 'problem' : 'problems'}")
+                      cross("#{listed.size} #{listed.size == 1 ? 'problem' : 'problems'}")
                     end
           [heading, *listed.map { |found| "  • #{found[:problem]}#{place(found)}" }, *broken(answer), *warnings(answer)].join("\n")
         end
@@ -80,7 +84,7 @@ module ReasonMeThis
           end
         end
 
-        def error(answer) = fail(answer[:error])
+        def error(answer) = cross(answer[:error])
 
         def refusal(answer) = answer.key?(:problems) ? problems(answer) : error(answer)
 
@@ -92,9 +96,9 @@ module ReasonMeThis
           passed, failed = answer.values_at(:passed, :failed).map(&:to_i)
           failing = answer[:cases].reject { |result| result[:passed] }
           heading = if failing.empty?
-                      pass("#{passed} #{passed == 1 ? 'case' : 'cases'} passed")
+                      tick("#{passed} #{passed == 1 ? 'case' : 'cases'} passed")
                     else
-                      fail("#{failed} of #{passed + failed} cases failed")
+                      cross("#{failed} of #{passed + failed} cases failed")
                     end
           [heading, *failing.flat_map { |result| failed_case(result) }, *warnings(answer)].join("\n")
         end
@@ -105,13 +109,13 @@ module ReasonMeThis
                    else
                      result[:differences].map { |d| "      #{d[:output]}: expected #{d[:expected]}, got #{d[:actual]}" }
                    end
-          ['', "  #{fail(result[:name])}", *detail]
+          ['', "  #{cross(result[:name])}", *detail]
         end
 
         def published(answer, name:)
           waiting = answer.key?(:live_version) && answer[:live_version] != answer[:version]
           live = answer[:live_version] ? "v#{answer[:live_version]} is live" : 'none is live'
-          [pass("Published #{name} v#{answer[:version]}#{", in effect from #{answer[:effective_from]}; #{live}" if waiting}"), *broken(answer)].join("\n")
+          [tick("Published #{name} v#{answer[:version]}#{", in effect from #{answer[:effective_from]}; #{live}" if waiting}"), *broken(answer)].join("\n")
         end
 
         def definitions(answer)
@@ -121,14 +125,18 @@ module ReasonMeThis
           table([%w[NAME PUBLISHED UPDATED], *rows]).join("\n")
         end
 
-        def created(answer) = answer[:created].map { |path| "Wrote #{path}" }.join("\n")
+        def created(answer)
+          return tick('Nothing to write: the code has every version') if answer[:created].empty?
+
+          answer[:created].map { |path| "Wrote #{path}" }.join("\n")
+        end
 
         def skills(answer) = answer[:skills].map { |skill| "#{bold(skill[:name])}\n  #{skill[:description]}" }.join("\n")
 
         def laid_out(answer)
-          return fail("Not laid out: #{answer[:not_laid_out].join(', ')}") if answer[:not_laid_out]&.any?
+          return cross("Not laid out: #{answer[:not_laid_out].join(', ')}") if answer[:not_laid_out]&.any?
 
-          answer.fetch(:laid_out, []).any? ? answer[:laid_out].map { |path| "Laid out #{path}" }.join("\n") : pass('Nothing to change')
+          answer.fetch(:laid_out, []).any? ? answer[:laid_out].map { |path| "Laid out #{path}" }.join("\n") : tick('Nothing to change')
         end
 
         def describe(answer)
@@ -198,9 +206,9 @@ module ReasonMeThis
           dim("from #{step[:of]}") if step[:of] && !step[:value].is_a?(Array)
         end
 
-        def pass(message) = paint("✓ #{message}", 32)
+        def tick(message) = paint("✓ #{message}", 32)
 
-        def fail(message) = paint("✗ #{message}", 31)
+        def cross(message) = paint("✗ #{message}", 31)
 
         def bold(text) = paint(text, 1)
 
