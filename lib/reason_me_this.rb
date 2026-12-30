@@ -36,16 +36,21 @@ module ReasonMeThis
     # asked for (Day::Invalid in its API).
     REQUEST_PROBLEM = /\A(?:(?:on|effective_from) should be a date written YYYY-MM-DD, not |give version or on, not both\z)/
 
-    # With engine, blueprints run in this process from the blueprints folder, and nothing is sent to a service.
-    def initialize(url: nil, api_key: nil, engine: nil, blueprints: nil, connection: nil, native_loop: nil, on_fallback: nil)
+    VERSIONS = %w[published code].freeze
+
+    # With engine, blueprints run in this process from the blueprints folder, and nothing is sent to a service. With versions:
+    # :code, the service runs those of the folder in place of the published ones.
+    def initialize(url: nil, api_key: nil, engine: nil, blueprints: nil, connection: nil, native_loop: nil, on_fallback: nil, versions: :published)
       raise Error.new('give a url or an engine, not both') if url && engine
 
+      @code = working_copy(versions, blueprints) unless engine
       @connection = connection || (engine ? Engines.connection(engine, blueprints:, native_loop:, on_fallback:) : Connection.new(url, api_key))
     end
 
     def run(name, facts, calculation: nil, version: nil, on: nil, trace: false)
       name, version = pinned(name, version)
-      answer = request(:post, at(name, :run), {facts:, calculation:, version:, on:, trace: (true if trace)}.compact)
+      asked = {facts:, calculation:, version:, on:, trace: (true if trace)}.compact
+      answer = from_code?(name, version) ? request(:post, '/try', of_code(name:, **asked)) : request(:post, at(name, :run), asked)
       return Answer.new(answer) unless trace
 
       Explanation.new(outputs: Answer.new(answer[:outputs]), steps: answer[:steps], version: answer[:version],
@@ -56,7 +61,7 @@ module ReasonMeThis
 
     # Checks a blueprint written in Ruby and runs the examples it gives, saving nothing.
     def prove(blueprint)
-      report = request(:post, '/check', {yaml: blueprint.yaml, cases: blueprint.cases_yaml})
+      report = request(:post, '/check', of_code(yaml: blueprint.yaml, cases: blueprint.cases_yaml))
       raise Rejected.new(report) if report[:problems].any? || report[:failed].to_i.positive?
 
       report
@@ -74,7 +79,10 @@ module ReasonMeThis
     # The JSON Schemas of a calculation's inputs and outputs, with string keys and values as sent, for a validator.
     def schema(name, calculation: nil, version: nil, on: nil)
       name, version = pinned(name, version)
-      query = URI.encode_www_form(Values.write({calculation:, version:, on:}.compact))
+      asked = {calculation:, version:, on:}.compact
+      return request(:post, '/try/schema', of_code(name:, **asked), invalid: InvalidRequest, read: false) if from_code?(name, version)
+
+      query = URI.encode_www_form(Values.write(asked))
       request(:get, [at(name, :schema), *(query unless query.empty?)].join('?'), invalid: InvalidRequest, read: false)
     end
 
@@ -84,11 +92,24 @@ module ReasonMeThis
 
     private
 
+    def working_copy(versions, folder)
+      raise Error.new("versions should be :published or :code, not #{versions.inspect}") unless VERSIONS.include?(versions.to_s)
+
+      WorkingCopy.new(folder || WorkingCopy::FOLDER) if versions.to_s == 'code'
+    end
+
+    # The draft, and a version the code does not hold, are the service's.
+    def from_code?(name, version) = @code&.include?(name, version)
+
+    # With the code's blueprints, which imports come from first.
+    def of_code(**body) = @code ? {blueprints: @code.blueprints, **body} : body
+
     def at(name, *action) = ['/definitions', name, *action].join('/')
 
     def pinned(name, version)
       name, pin = name.to_s.split('@', 2)
-      [name, version || (pin&.match?(/\A\d+\z/) ? Integer(pin) : pin)]
+      version ||= pin&.match?(/\A\d+\z/) ? Integer(pin) : pin
+      [name, (version unless version.to_s == 'latest')]
     end
 
     def request(method, path, body = nil, invalid: InvalidFacts, read: true)

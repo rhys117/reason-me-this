@@ -1,3 +1,5 @@
+require 'tmpdir'
+
 RSpec.describe ReasonMeThis do
   let(:connection) { FakeConnection.new(200, 'total' => '2.3') }
 
@@ -8,6 +10,26 @@ RSpec.describe ReasonMeThis do
 
     expect(described_class.run('bill@2', {hours: 1}).total).to eq(BigDecimal('2.3'))
     expect(connection.requests).to eq([[:post, '/definitions/bill/run', {facts: {hours: 1}, version: 2}]])
+  end
+
+  it 'runs the versions it is configured to' do
+    described_class.configure do |config|
+      config.connection = connection
+      config.versions = 'code'
+      config.blueprints = Dir.mktmpdir
+    end
+    FileUtils.mkdir_p(File.join(described_class.configuration.blueprints, 'room_hire'))
+    File.write(File.join(described_class.configuration.blueprints, 'room_hire/v1.yml'), 'calculations: {}')
+
+    described_class.run('room_hire', {hours: 1})
+
+    expect(connection.requests.last.take(2)).to eq([:post, '/try'])
+  ensure
+    FileUtils.remove_entry(described_class.configuration.blueprints)
+    described_class.configure do |config|
+      config.versions = nil
+      config.blueprints = nil
+    end
   end
 
   it 'connects to the configured URL with the configured key' do
