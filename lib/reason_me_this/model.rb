@@ -3,8 +3,8 @@ module ReasonMeThis
     def self.included(base) = base.extend(ClassMethods)
 
     module ClassMethods
-      def reasons(name, with:, calculation: nil, &)
-        reasoned[name] = Recipe.build(with:, calculation:, &)
+      def reasons(name, with:, version: nil, calculation: nil, &)
+        reasoned[name] = Recipe.build(with:, version:, calculation:, &)
         keep_receipts if reasoned[name].receipts
         {name => :run, "#{name}_explained": :explain}.each do |method, call|
           define_method(method) { |*args| reasonings[[method, args]] ||= reasoning(self.class.reasoned.fetch(name), call, args) }
@@ -29,7 +29,7 @@ module ReasonMeThis
     def reason!(name, args)
       recipe = self.class.reasoned.fetch(name)
       facts = instance_exec(*args, &recipe.facts)
-      explained = reason_me_this_client.explain(recipe.blueprint, facts, calculation: recipe.calculation)
+      explained = reason_me_this_client.explain(recipe.blueprint, facts, version: recipe.version, calculation: recipe.calculation)
       transactionally do
         recipe.savings.each { |saving| saving.apply(self, explained) }
         save! if respond_to?(:save!)
@@ -49,7 +49,7 @@ module ReasonMeThis
     end
 
     def reasoning(recipe, call, args)
-      reason_me_this_client.public_send(call, recipe.blueprint, instance_exec(*args, &recipe.facts), calculation: recipe.calculation)
+      reason_me_this_client.public_send(call, recipe.blueprint, instance_exec(*args, &recipe.facts), version: recipe.version, calculation: recipe.calculation)
     end
 
     def keep_receipt(recipe, name, facts, explained)

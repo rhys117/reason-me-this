@@ -38,10 +38,15 @@ module ReasonMeThis
       @calculations = {} #: Hash[Symbol, Calculation]
     end
 
-    # A path to a blueprint file, or the name of a blueprint the service or the engine knows.
-    #: (*String) -> void
-    def import(*names)
-      @imports.concat(names)
+    # A path to a blueprint file, or the name of a blueprint the service or the engine knows. One imported by name is the
+    # version in force on the day of the run, or always the same one with version.
+    #: (*(String | Symbol), ?version: (Integer | String)?) -> void
+    def import(*names, version: nil)
+      imports = names.map(&:to_s)
+      raise ArgumentError.new("write #{imports.join(', ')} as import 'rates', version: 3") if imports.any? { |name| name.include?('@') }
+      raise ArgumentError.new("import #{imports.join(', ')} one at a time to give a version") if version && imports.size > 1
+
+      @imports.concat(version ? ["#{imports.first}@#{version}"] : imports)
     end
 
     # What the blueprint is for, in words.

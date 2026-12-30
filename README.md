@@ -121,7 +121,7 @@ In Rails this belongs in `config/initializers/reason_me_this.rb`.
 ## Run
 
 ```ruby
-answer = ReasonMeThis.run("sales_commission@3", facts, calculation: :year)
+answer = ReasonMeThis.run("sales_commission", facts, version: 3, calculation: :year)
 
 answer.total_paid        # => BigDecimal("55830")
 answer[:by_quarter]      # => [{start: Date(2026-01-01), payout: BigDecimal("5000"), ...}, ...]
@@ -134,8 +134,6 @@ answer.to_h
 | `version:` | a published version number, `"latest"` (the default, the live version) or `"draft"` |
 | `on:` | a `Date`: run the version in effect that day, rather than the live one. Not with a version number |
 | `trace:` | `true` answers as `explain` does |
-
-`"sales_commission@3"` pins the name to published version 3. A `version:` given as well wins over the pin.
 
 ### What comes back
 
@@ -269,7 +267,7 @@ ROOM_HIRE.to_h                                          # the document, with tex
 - `table :rates, columns: [...], rows: [[...], ...]` names the columns once, with nil for a blank cell; `table :rates, [{...}, ...]`
   names them on each row. `function :less, "formula", takes: [:amount, :percent]` names a formula for others to call.
 - `description "..."` says what a blueprint or a calculation is for.
-- `import "rates"` at the top imports a blueprint by name or path.
+- `import "rates"` at the top imports a blueprint by name or path, and `import "rates", version: 3` always takes version 3.
 - `example "name", facts: {...}, expect: {...}` in a calculation is a worked example of it: the outputs those
   facts should give, any of them, and with `events:` the events they should set off. With `refused: "words"` in place of
   `expect:`, the facts should be turned away for a reason with those words in it. With `on: Date.new(...)`
@@ -318,7 +316,7 @@ formula or know which names exist; that stays with the service or the engine.
 ## Schema
 
 ```ruby
-schema = ReasonMeThis.schema("bill", calculation: :invoice)   # also version: 3, "bill@3" or on: Date
+schema = ReasonMeThis.schema("bill", calculation: :invoice)   # also version: 3 or on: Date
 schema["inputs"]    # a JSON Schema (draft 2020-12) of the facts: types, enum, default, required
 schema["outputs"]   # a JSON Schema of the outputs, with the types the blueprint declares
 schema["version"]   # the version it describes
@@ -407,7 +405,7 @@ Each `saves column: source` takes its value from a path, or from a lambda for an
 | `->(explained) { explained.at("by_quarter").last[:payout] }` | anything worked out from the explanation, such as one row |
 
 ```ruby
-reasons :statement, with: "sales_commission@3", calculation: :year do
+reasons :statement, with: "sales_commission", version: 3, calculation: :year do
   facts { |year| {...} }
   saves total_paid: "total_paid", quarters: "by_quarter", payouts: "by_quarter.payout"
   saves q4_payout: ->(explained) { explained.at("by_quarter").last[:payout] }
@@ -564,12 +562,12 @@ service, and an engine that has no native loop, take no notice of either setting
 - A name is a folder in `blueprints`. A name the folder does not have is looked for among the blueprints
   the engine ships. Without `blueprints`, only the shipped ones run.
 - A blueprint without versions is `NAME/blueprint.yml`, with `cases.yml` beside it if you keep one. It, and
-  a shipped blueprint, refuse `version:` and a pinned name such as `"bill@3"` with `InvalidRequest` rather
-  than ignore them, and an explanation's `version` is `"local"`. It takes `on:`, which chooses the versions
+  a shipped blueprint, refuse `version:` with `InvalidRequest` rather
+  than ignore it, and an explanation's `version` is `"local"`. It takes `on:`, which chooses the versions
   of what it imports.
 - A blueprint kept in versions has a file for each, in YAML or Ruby, laid out as [in your app's code](#blueprints-in-your-apps-code):
   `NAME/v1.yml`, `NAME/v2-2026-07-01.rb` and so on. `rmt next` starts the next one, and needs no service.
-- `version: 2` or `"bill@2"` runs version 2. `on:` runs the version in force that day: the one with the
+- `version: 2` runs version 2. `on:` runs the version in force that day: the one with the
   latest day in its name on or before it, and of two that take effect the same day, the higher number. A
   version whose name gives no day is in force before every dated one. Given neither, or `version: "latest"`,
   a run takes the version in force today. An explanation and a schema give the number of the version that ran.
@@ -579,7 +577,8 @@ service, and an engine that has no native loop, take no notice of either setting
 - `definitions` and `definition` list the versions as the service does. Every version in the folder counts as
   published and none is retired, so `published_version` is the highest number and `live_version` the one in
   force today. `definition` shows the blueprint and cases of the highest version.
-- An `imports:` entry names a blueprint in the folder, or else one the engine ships. `rates@3` pins version 3.
+- An `imports:` entry names a blueprint in the folder, or else one the engine ships. `rates@3` in YAML, and
+  `import "rates", version: 3` in Ruby, pin version 3.
   `rates` takes the version in force on the day the run is for, and through every import below it, or today
   when the run names no day. A blueprint run by `version:` alone imports as of today. An explanation's
   `imports` and a schema's `"imports"` give the version each blueprint imported by name ran at, through every

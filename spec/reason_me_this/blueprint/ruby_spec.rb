@@ -59,7 +59,7 @@ RSpec.describe ReasonMeThis::Blueprint::Ruby do
 
   it 'writes what no method says with step and input, and still builds the same document' do
     document = read(<<~YAML)
-      imports: [rates]
+      imports: [rates, fees, tariff@3, levy@draft]
       tables:
         rates:
           - {from: 2026-07-01, 'per hour': 61.5, on: yes, note: "it's late"}
@@ -79,7 +79,7 @@ RSpec.describe ReasonMeThis::Blueprint::Ruby do
 
     ruby = described_class.write(document, '3 rooms')
 
-    expect(ruby).to include('BLUEPRINT_3_ROOMS = ', "import 'rates'",
+    expect(ruby).to include('BLUEPRINT_3_ROOMS = ', "import 'rates', 'fees'\n  import 'tariff', version: 3\n  import 'levy', version: 'draft'\n",
                             %({from: Date.new(2026, 7, 1), "per hour": BigDecimal('61.5'), on: true, note: "it's late"},),
                             "input :fee, :money, label: 'Fee'", "input :day, :date, one_of: ['mon']", 'input :hours, :number, optional: false',
                             "step :banded, :band, {by: 'hours', of: 'rates'}", "step :rate, :lookup, {table: 'rates', where: {from: 5}}",

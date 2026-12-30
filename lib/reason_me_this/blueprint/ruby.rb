@@ -76,8 +76,15 @@ module ReasonMeThis
       private
 
       def imports
-        names = @document['imports'] || []
-        "import #{names.map { |name| literal(name) }.join(', ')}" if names.any?
+        together = (@document['imports'] || []).chunk_while { |name, following| [name, following].none? { |import| import.include?('@') } }
+        together.map { |names| importing(names) }.join("\n") if together.any?
+      end
+
+      def importing(names)
+        name, version = names.first.split('@', 2)
+        return "import #{names.map { |plain| literal(plain) }.join(', ')}" unless version
+
+        "import #{literal(name)}, version: #{version.match?(/\A\d+\z/) ? version : literal(version)}"
       end
 
       def tables
